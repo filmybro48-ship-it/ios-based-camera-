@@ -170,7 +170,8 @@ void StreamLoop() {
             if (header.type == qbt::kPacketTypeMessage) {
                 const std::string_view text(reinterpret_cast<const char*>(payload.data()), payload.size());
                 if (text.find("\"evt\":\"state\"") != std::string_view::npos
-                    || text.find("\"evt\":\"caps\"") != std::string_view::npos) {
+                    || text.find("\"evt\":\"caps\"") != std::string_view::npos
+                    || text.find("\"evt\":\"format\"") != std::string_view::npos) {
                     const bool requestedHevc = text.find("\"codec\":\"hevc\"") != std::string_view::npos;
                     const UINT requestedWidth = ReadJsonUInt(text, "width", activeWidth);
                     const UINT requestedHeight = ReadJsonUInt(text, "height", activeHeight);

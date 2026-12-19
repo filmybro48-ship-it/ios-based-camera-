@@ -213,10 +213,32 @@ final class StreamEngine: ObservableObject {
         auxEncoder.onEncodedFrame = { data, keyframe, ptsMicros in
             server.sendAux(frame: data, keyframe: keyframe, ptsMicros: ptsMicros)
         }
+        let formatLock = NSLock()
+        var lastFormat = ""
         camera.onFrame = { pixelBuffer, pts in
             let streaming = server.hasClient
             let previewing = preview.isEnabled
             guard streaming || previewing else { return } // screen off and nobody watching: do nothing
+            if streaming {
+                // Report the actual delivered buffer dimensions, after sensor crop/rotation.
+                // Queue this before encoding so Windows configures its MFT before the first packet.
+                let width = CVPixelBufferGetWidth(pixelBuffer)
+                let height = CVPixelBufferGetHeight(pixelBuffer)
+                let currentPreset = preset()
+                let currentCodec = codec()
+                let key = "\(width)x\(height)@\(currentPreset.fps):\(currentCodec.rawValue)"
+                let changed = formatLock.withLock {
+                    guard lastFormat != key else { return false }
+                    lastFormat = key
+                    return true
+                }
+                if changed, let json = CameraControl.encode([
+                    "evt": "format", "width": width, "height": height,
+                    "fps": currentPreset.fps, "codec": currentCodec.rawValue
+                ]) {
+                    server.sendMessage(json)
+                }
+            }
             // Every frame reaches the preview and the encoder through the effects' delivery queue,
             // in order (the preview must only be touched from one queue).
             effects.process(pixelBuffer, pts: pts) { output, pts in
