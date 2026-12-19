@@ -506,28 +506,132 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         if #available(iOS 26.0, *) {
             dynamicFront = !cinematic && !depth && lens == .front && device.position == .front
                 && device.deviceType == .builtInUltraWideCamera
-                && device.formats.contains { format in
-                    let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            let frameRanges = format.videoSupportedFrameRateRanges.map {
-                "\\($0.minFrameRate)-\\($0.maxFrameRate)"
-            }.joined(separator: ",")
-            print("QBT Capture format: device=\\(device.deviceType.rawValue), \\(dimensions.width)x\\(dimensions.height), ranges=[\\(frameRanges)], requested=\\(fps), active=\\(actualMaxFPS), minDuration=\\(device.activeVideoMinFrameDuration.seconds), maxDuration=\\(device.activeVideoMaxFrameDuration.seconds), autoFPS=\\(device.isAutoVideoFrameRateEnabled), pressure=\\(device.systemPressureState.level.rawValue), thermal=\\(ProcessInfo.processInfo.thermalState.rawValue)")
-            guard abs(actualMaxFPS - Double(fps)) < 0.1 else {
-                throw CaptureError.formatUnavailable
+                && device.formats.contains { candidate in
+                    let dimensions = CMVideoFormatDescriptionGetDimensions(candidate.formatDescription)
+                    let ratios = candidate.supportedDynamicAspectRatios
+                    return dimensions.width == dimensions.height
+                        && ratios.contains(.ratio9x16) && ratios.contains(.ratio16x9)
+                        && candidate.videoSupportedFrameRateRanges.contains {
+                            $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
+                        }
+                }
+        } else {
+            dynamicFront = false
+        }
+
+        let candidates: [AVCaptureDevice.Format]
+        if cinematic {
+            guard #available(iOS 26.0, *), let cinematicFormat else {
+                throw CaptureError.cinematicUnavailable("no Cinematic format was selected for this device")
+            }
+            let dimensions = CMVideoFormatDescriptionGetDimensions(cinematicFormat.formatDescription)
+            let (width, height) = preset.dimensions
+            guard dimensions.width == width, dimensions.height == height,
+                  cinematicFormat.isCinematicVideoCaptureSupported,
+                  let cinematicRange = cinematicFormat.videoFrameRateRangeForCinematicVideo,
+                  cinematicRange.minFrameRate <= Double(preset.fps),
+                  Double(preset.fps) <= cinematicRange.maxFrameRate else {
+                throw CaptureError.cinematicUnavailable("selected camera format does not support the requested Cinematic size and frame rate")
+            }
+            candidates = [cinematicFormat]
+        } else if dynamicFront {
+            candidates = device.formats.filter { candidate in
+                let dimensions = CMVideoFormatDescriptionGetDimensions(candidate.formatDescription)
+                let ratios = candidate.supportedDynamicAspectRatios
+                return dimensions.width == dimensions.height
+                    && ratios.contains(.ratio9x16) && ratios.contains(.ratio16x9)
+                    && candidate.videoSupportedFrameRateRanges.contains {
+                        $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
+                    }
+            }
+        } else {
+            candidates = device.formats.filter { Self.matches($0, preset, depth: depth) }
+        }
+
+        guard !candidates.isEmpty else {
+            if cinematic {
+                throw CaptureError.cinematicUnavailable("no exact Cinematic format is available for \(preset.resolution.title) @ \(preset.fps) fps")
+            }
+            throw CaptureError.formatUnavailable
+        }
+
+        let (targetWidth, targetHeight) = preset.dimensions
+        let ordered: [AVCaptureDevice.Format]
+        if dynamicFront {
+            ordered = candidates.sorted {
+                let a = CMVideoFormatDescriptionGetDimensions($0.formatDescription).width
+                let b = CMVideoFormatDescriptionGetDimensions($1.formatDescription).width
+                let aDistance = a < targetWidth ? Int64.max / 4 : abs(Int64(a) - Int64(targetWidth))
+                let bDistance = b < targetWidth ? Int64.max / 4 : abs(Int64(b) - Int64(targetWidth))
+                return aDistance < bDistance
+            }
+        } else {
+            ordered = candidates.sorted {
+                let a = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                let b = CMVideoFormatDescriptionGetDimensions($1.formatDescription)
+                let aRank = a.height == targetHeight ? 0 : 1
+                let bRank = b.height == targetHeight ? 0 : 1
+                return aRank < bRank
             }
         }
+
+        let supportsRequestedFPS: (AVCaptureDevice.Format) -> Bool = { candidate in
+            if cinematic {
+                guard #available(iOS 26.0, *),
+                      let range = candidate.videoFrameRateRangeForCinematicVideo else { return false }
+                return range.minFrameRate <= Double(preset.fps)
+                    && Double(preset.fps) <= range.maxFrameRate
+            }
+            return candidate.supports(fps: preset.fps)
+        }
+        guard let format = ordered.first(where: supportsRequestedFPS) else {
+            if cinematic {
+                throw CaptureError.cinematicUnavailable("no selected Cinematic format supports \(preset.fps) fps")
+            }
+            throw CaptureError.formatUnavailable
+        }
+
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+
+        device.activeFormat = format
+        // Disable low-light frame-rate adaptation before pinning the exact requested cadence.
+        // Apple's automatic mode can change 60 fps capture to 30 or 24 fps in low light.
+        device.isAutoVideoFrameRateEnabled = false
+        let duration = CMTime(value: 1, timescale: CMTimeScale(preset.fps))
+        device.activeVideoMinFrameDuration = duration
+        device.activeVideoMaxFrameDuration = duration
+
+        let actualFPS = device.activeVideoMinFrameDuration.seconds > 0
+            ? 1.0 / device.activeVideoMinFrameDuration.seconds : 0
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        let ranges = format.videoSupportedFrameRateRanges.map {
+            "\($0.minFrameRate)-\($0.maxFrameRate)"
+        }.joined(separator: ",")
+        let cinematicRange: String
+        if #available(iOS 26.0, *), let range = format.videoFrameRateRangeForCinematicVideo {
+            cinematicRange = "\(range.minFrameRate)-\(range.maxFrameRate)"
+        } else {
+            cinematicRange = "n/a"
+        }
+        print("QBT Capture format: device=\(device.deviceType.rawValue), \(dimensions.width)x\(dimensions.height), ranges=[\(ranges)], cinematicRange=\(cinematicRange), requested=\(preset.fps), active=\(actualFPS), autoFPS=\(device.isAutoVideoFrameRateEnabled), pressure=\(device.systemPressureState.level.rawValue), thermal=\(ProcessInfo.processInfo.thermalState.rawValue)")
+        guard abs(actualFPS - Double(preset.fps)) < 0.1 else {
+            throw CaptureError.formatUnavailable
+        }
+
         if format.isVideoHDRSupported {
             device.automaticallyAdjustsVideoHDREnabled = false
             device.isVideoHDREnabled = false
         }
+
         if #available(iOS 26.0, *), dynamicFront {
             let ratio: AVCaptureDevice.AspectRatio = frontFramingLandscape ? .ratio16x9 : .ratio9x16
-            guard format.supportedDynamicAspectRatios.contains(ratio) else { throw CaptureError.cameraUnavailable }
-            // The actual aspect-ratio change is applied asynchronously after the session
-            // configuration commits in applyInitialFrontFraming().
+            guard format.supportedDynamicAspectRatios.contains(ratio) else {
+                throw CaptureError.cameraUnavailable
+            }
         }
+
         if depth {
-            // Largest float depth map the format offers (LiDAR ~320x240, TrueDepth ~640x480).
             let depthFormats = format.supportedDepthDataFormats.filter {
                 let type = CMFormatDescriptionGetMediaSubType($0.formatDescription)
                 return type == kCVPixelFormatType_DepthFloat16 || type == kCVPixelFormatType_DisparityFloat16
