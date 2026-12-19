@@ -424,7 +424,7 @@ final class StreamEngine: ObservableObject {
         let highRateEnabled = UserDefaults.standard.bool(forKey: "highFrameRateEnabled")
         let rates = lens.supportedFrameRates(for: preset.resolution,
                                              depthMode: depth, cinematicMode: cinematic)
-        caps["frameRates"] = rates.filter { highRateEnabled || $0 <= 60 }.map(String.init).joined(separator: ",")
+        caps["frameRates"] = rates.filter { highRateEnabled || $0 <= 60 }.map { String($0) }.joined(separator: ",")
         caps["highFrameRateEnabled"] = highRateEnabled
         caps["filters"] = ColorFilter.allCases.map(\.rawValue).joined(separator: ",")
         caps["microphone"] = AVCaptureDevice.default(for: .audio) != nil
