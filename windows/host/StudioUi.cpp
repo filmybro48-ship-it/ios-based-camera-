@@ -749,7 +749,7 @@ void StudioUi::DrawControlStrip(Rect area) {
          roundTripMillis_ < 80 ? palette_.text : kAmber);
     tile(1, kIconPulse, kCyan, L"Stream", live ? WideFormat(L"%.1f Mbps", status_.megabits) : L"—", palette_.text);
     tile(2, kIconVideo, kBlue, L"Capture / Encode / PC", live ? WideFormat(L"%.0f / %.0f / %.0f", captureFPS_, encodedFPS_, status_.fps) : L"—",
-         live && (captureFPS_ + 2 < 60 || encodedFPS_ + 2 < 60) ? kAmber : palette_.text);
+         live && (captureFPS_ + 2 < 60 || encodedFPS_ + 2 < 60 || encodeFailures_ > 0) ? kAmber : palette_.text);
     std::wstring heat = L"—";
     Color heatColor = palette_.text;
     if (connected_ && thermal_ == "nominal") heat = L"Normal";
