@@ -179,7 +179,8 @@ final class StreamEngine: ObservableObject {
         }
 
         Self.connectPipeline(camera: camera, effects: effects, preview: preview, encoder: encoder, auxEncoder: auxEncoder,
-                             server: server, preset: { [weak self] in self?.preset ?? StreamPreset(resolution: .fullHD, fps: 30) })
+                             server: server, preset: { [weak self] in self?.preset ?? StreamPreset(resolution: .fullHD, fps: 30) },
+                             codec: { [weak self] in self?.videoCodec ?? .h264 })
         Self.connectAudio(camera: camera, resampler: resampler, meter: audioMeter, server: server)
         server.onClientChanged = { [weak self] name in
             Task { @MainActor in
@@ -205,7 +206,7 @@ final class StreamEngine: ObservableObject {
     /// Nonisolated so these per-frame closures are not tied to the main actor.
     private nonisolated static func connectPipeline(camera: CameraCapture, effects: VideoEffects, preview: PreviewSink,
                                                    encoder: VideoEncoder, auxEncoder: VideoEncoder, server: StreamServer,
-                                                   preset: @escaping () -> StreamPreset) {
+                                                   preset: @escaping () -> StreamPreset, codec: @escaping () -> VideoCodec) {
         effects.onAuxFrame = { buffer, pts in
             if server.hasClient { auxEncoder.encode(buffer, pts: pts) }
         }
@@ -234,9 +235,9 @@ final class StreamEngine: ObservableObject {
         camera.onDepth = { depth in effects.updateDepth(depth) }
         camera.onFaces = { faces in effects.updateFaces(faces) }
         camera.onConfigured = { device, lens in
-            if let json = CameraControl.encode(capabilities(of: device, lens: lens, preset: preset())) {
-                server.sendMessage(json)
-            }
+            var caps = capabilities(of: device, lens: lens, preset: preset())
+            caps["codec"] = codec().rawValue
+            if let json = CameraControl.encode(caps) { server.sendMessage(json) }
         }
     }
 
@@ -465,10 +466,11 @@ final class StreamEngine: ObservableObject {
     private func sendCapabilities() {
         let server = server
         let currentPreset = preset
+        let currentCodec = videoCodec
         camera.readDevice { device, lens in
-            if let json = CameraControl.encode(Self.capabilities(of: device, lens: lens, preset: currentPreset)) {
-                server.sendMessage(json)
-            }
+            var caps = Self.capabilities(of: device, lens: lens, preset: currentPreset)
+            caps["codec"] = currentCodec.rawValue
+            if let json = CameraControl.encode(caps) { server.sendMessage(json) }
         }
     }
 

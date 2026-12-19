@@ -189,7 +189,7 @@ void StreamLoop() {
                             activeFps = requestedFps;
                             decoder.Flush();
                             auxDecoder.Flush();
-                            app.link.SendCommand("{\\\"cmd\\\":\\\"keyframe\\\"}");
+                            app.link.SendCommand("{\"cmd\":\"keyframe\"}");
                             qbt::Log("stream: decoder configured %s %ux%u@%u; requested fresh keyframe",
                                      activeHevc ? "HEVC" : "H.264", activeWidth, activeHeight, activeFps);
                         } else {
@@ -198,7 +198,7 @@ void StreamLoop() {
                                      videoStatus, auxStatus);
                             decoder.Initialize(app.pipeline.Device(), activeHevc, activeWidth, activeHeight, activeFps);
                             auxDecoder.Initialize(app.pipeline.Device(), activeHevc, activeWidth, activeHeight, activeFps);
-                            if (requestedHevc) app.link.SendCommand("{\\\"cmd\\\":\\\"codec\\\",\\\"value\\\":\\\"h264\\\"}");
+                            if (requestedHevc) app.link.SendCommand("{\"cmd\":\"codec\",\"value\":\"h264\"}");
                         }
                     }
                     const bool paused = text.find("\"paused\":true") != std::string_view::npos;

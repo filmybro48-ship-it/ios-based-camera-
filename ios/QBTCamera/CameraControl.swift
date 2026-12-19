@@ -95,15 +95,6 @@ enum CameraControl {
 
     static func capabilities(of device: AVCaptureDevice, lens: CameraLens, preset: StreamPreset) -> [String: Any] {
         let format = device.activeFormat
-        let hevcAvailable = supportsHardwareHEVCEncoding()
-        let dimensions = outputDimensions(of: device)
-        let frontFramingAvailable: Bool
-        if #available(iOS 26.0, *) {
-            frontFramingAvailable = lens == .front && device.position == .front
-                && device.deviceType == .builtInUltraWideCamera
-                && format.supportedDynamicAspectRatios.contains(.ratio9x16)
-                && format.supportedDynamicAspectRatios.contains(.ratio16x9)
-        } else { frontFramingAvailable = false }
         return [
             "evt": "caps",
             "lenses": CameraLens.available.map(\.rawValue).joined(separator: ","),
@@ -120,12 +111,8 @@ enum CameraControl {
             "minZoom": finite(device.minAvailableVideoZoomFactor),
             "maxZoom": finite(maxZoom(of: device)),
             "torch": device.hasTorch,
-            "hevc": hevcAvailable,
-            "codecs": hevcAvailable ? "h264,hevc" : "h264",
-            "width": Int(dimensions.width),
-            "height": Int(dimensions.height),
-            "fps": preset.fps,
-            "frontFramingAvailable": frontFramingAvailable,
+            "hevc": supportsHardwareHEVCEncoding(),
+            "codecs": supportsHardwareHEVCEncoding() ? "h264,hevc" : "h264",
             "depthAvailable": lens.depthDevice != nil,
             "cinematicAvailable": cinematicSupported(by: lens.cinematicDevice, preset: preset),
             "captureModes": captureModes(for: lens, preset: preset).joined(separator: ","),
@@ -144,7 +131,9 @@ enum CameraControl {
         let (width, height) = preset.dimensions
         return device.formats.contains { format in
             let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let pixelFormat = CMFormatDescriptionGetMediaSubType(format.formatDescription)
             return dimensions.width == width && dimensions.height == height
+                && pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
                 && format.isCinematicVideoCaptureSupported
                 && format.videoSupportedFrameRateRanges.contains {
                     $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
@@ -153,7 +142,6 @@ enum CameraControl {
     }
 
     static func state(of device: AVCaptureDevice, lens: CameraLens) -> [String: Any] {
-        let dimensions = outputDimensions(of: device)
         // Gains outside 1…max (camera interrupted, torch switching) make AVFoundation throw: clamp first.
         var gains = device.deviceWhiteBalanceGains
         let maxGain = device.maxWhiteBalanceGain
@@ -164,8 +152,6 @@ enum CameraControl {
         return [
             "evt": "state",
             "lens": lens.rawValue,
-            "width": Int(dimensions.width),
-            "height": Int(dimensions.height),
             "exposureAuto": device.exposureMode != .custom,
             "iso": finite(device.iso),
             "shutterUs": micros(device.exposureDuration),
@@ -181,16 +167,6 @@ enum CameraControl {
             "torchAvailable": device.hasTorch && device.isTorchAvailable,
             "thermal": thermalState,
         ]
-    }
-
-    private static func outputDimensions(of device: AVCaptureDevice) -> CMVideoDimensions {
-        if #available(iOS 26.0, *), device.position == .front,
-           device.activeFormat.supportedDynamicAspectRatios.contains(.ratio9x16),
-           device.activeFormat.supportedDynamicAspectRatios.contains(.ratio16x9) {
-            let dynamic = device.dynamicDimensions
-            if dynamic.width > 0, dynamic.height > 0 { return dynamic }
-        }
-        return CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
     }
 
     static func encode(_ object: [String: Any]) -> Data? {

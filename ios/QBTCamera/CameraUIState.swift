@@ -28,7 +28,6 @@ struct CameraUIState: Equatable {
     var manualWhiteBalance = true
     var manualFocus = true
     var cinematicAvailable = false
-    var frontFramingAvailable = false
 
     init() {}
 
@@ -65,6 +64,5 @@ struct CameraUIState: Equatable {
         manualWhiteBalance = flag(caps, "manualWB", true)
         manualFocus = flag(caps, "manualFocus", true)
         cinematicAvailable = flag(caps, "cinematicAvailable", false)
-        frontFramingAvailable = flag(caps, "frontFramingAvailable", false)
     }
 }

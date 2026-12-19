@@ -3,9 +3,8 @@
 #include <mfapi.h>
 #include <mferror.h>
 #include <wmcodecdsp.h>
-#include <codecapi.h>
 
-HRESULT H264Decoder::Initialize(ID3D11Device* device, bool hevc, UINT width, UINT height, UINT fps) {
+HRESULT H264Decoder::Initialize(ID3D11Device* device, bool hevc) {
     // A codec switch must not leave the old MFT, DXGI manager, or output-type state alive.
     Shutdown();
     RETURN_IF_FAILED(MFCreateDXGIDeviceManager(&resetToken_, &deviceManager_));
@@ -13,14 +12,10 @@ HRESULT H264Decoder::Initialize(ID3D11Device* device, bool hevc, UINT width, UIN
     ComPtr<IMFMediaType> input;
     RETURN_IF_FAILED(MFCreateMediaType(&input));
     RETURN_IF_FAILED(input->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
-    // Phone packets are Annex-B elementary streams; HEVC_ES is the matching MF subtype.
-    const GUID inputSubtype = hevc ? MFVideoFormat_HEVC_ES : MFVideoFormat_H264;
-    RETURN_IF_FAILED(input->SetGUID(MF_MT_SUBTYPE, inputSubtype));
-    RETURN_IF_FAILED(MFSetAttributeSize(input.Get(), MF_MT_FRAME_SIZE, width, height));
-    RETURN_IF_FAILED(MFSetAttributeRatio(input.Get(), MF_MT_FRAME_RATE, fps, 1));
+    RETURN_IF_FAILED(input->SetGUID(MF_MT_SUBTYPE, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264));
     RETURN_IF_FAILED(input->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
 
-    MFT_REGISTER_TYPE_INFO inputInfo{MFMediaType_Video, inputSubtype};
+    MFT_REGISTER_TYPE_INFO inputInfo{MFMediaType_Video, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264};
     IMFActivate** activations = nullptr;
     UINT32 activationCount = 0;
     const HRESULT enumStatus = MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL, &inputInfo, nullptr,
@@ -58,15 +53,6 @@ HRESULT H264Decoder::Initialize(ID3D11Device* device, bool hevc, UINT width, UIN
     ComPtr<IMFAttributes> attributes;
     RETURN_IF_FAILED(decoder_->GetAttributes(&attributes));
     attributes->SetUINT32(MF_LOW_LATENCY, TRUE); // emit each frame immediately, no reorder buffering
-    ComPtr<ICodecAPI> codecApi;
-    if (SUCCEEDED(decoder_.As(&codecApi))) {
-        VARIANT lowLatency;
-        VariantInit(&lowLatency);
-        lowLatency.vt = VT_BOOL;
-        lowLatency.boolVal = VARIANT_TRUE;
-        codecApi->SetValue(&CODECAPI_AVLowLatencyMode, &lowLatency);
-        VariantClear(&lowLatency);
-    }
     RETURN_IF_FAILED(decoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(deviceManager_.Get())));
 
     RETURN_IF_FAILED(decoder_->SetInputType(0, input.Get(), 0));

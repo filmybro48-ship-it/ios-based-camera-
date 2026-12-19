@@ -432,7 +432,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             device.automaticallyAdjustsVideoHDREnabled = false
             device.isVideoHDREnabled = false
         }
-        if dynamicFront, #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), dynamicFront {
             let ratio: AVCaptureDevice.AspectRatio = frontFramingLandscape ? .ratio16x9 : .ratio9x16
             guard format.supportedDynamicAspectRatios.contains(ratio) else { throw CaptureError.cameraUnavailable }
             device.setDynamicAspectRatio(ratio, completionHandler: nil)

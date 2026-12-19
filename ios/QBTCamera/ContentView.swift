@@ -248,16 +248,8 @@ struct ContentView: View {
                     settings.mirror.toggle()
                     engine.updateEffects(settings)
                 }
-                if engine.lens == .front && engine.cameraState.frontFramingAvailable && engine.captureMode != .cinematic {
-                    GlassIconButton(systemImage: engine.frontFramingLandscape ? "rectangle.landscape" : "rectangle.portrait",
-                                    active: engine.frontFramingLandscape) {
-                        engine.toggleFrontFraming()
-                    }
-                    .accessibilityLabel(engine.frontFramingLandscape ? "Switch front camera to portrait framing" : "Switch front camera to landscape framing")
-                } else {
-                    GlassIconButton(systemImage: "rotate.right", active: engine.orientation != .auto) {
-                        engine.orientation = nextOrientation
-                    }
+                GlassIconButton(systemImage: "rotate.right", active: engine.orientation != .auto) {
+                    engine.orientation = nextOrientation
                 }
             }
             .padding(.horizontal, 1)
