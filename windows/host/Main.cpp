@@ -104,6 +104,7 @@ void StreamLoop() {
     App& app = *g_app;
     H264Decoder decoder;
     H264Decoder auxDecoder; // the phone's matte stream for PC-side background effects
+    bool activeHevc = false;
     if (FAILED(decoder.Initialize(app.pipeline.Device())) || FAILED(auxDecoder.Initialize(app.pipeline.Device()))) {
         HostStatus status;
         status.phase = HostStatus::Phase::Error;
