@@ -38,14 +38,23 @@ final class StreamEngine: ObservableObject {
         didSet {
             guard lens != oldValue else { return }
             defaults.set(lens.rawValue, forKey: Keys.lens)
-            applyCameraSettings()
+            let rates = lens.supportedFrameRates(for: preset.resolution,
+                                                 depthMode: captureMode == .depth,
+                                                 cinematicMode: captureMode == .cinematic)
+            if !rates.isEmpty, !rates.contains(preset.fps) {
+                var compatible = preset
+                compatible.fps = Self.closestFrameRate(to: preset.fps, from: rates)
+                self.preset = compatible
+                showNotice("\(lens.title) supports \(compatible.fps) fps at this resolution. Frame rate adjusted.")
+            } else {
+                applyCameraSettings()
+            }
         }
     }
     @Published var preset: StreamPreset {
         didSet {
             guard preset != oldValue else { return }
-            // Standard capture supports 60 fps, but Apple's Cinematic mode is a
-            // separate 30 fps capture path. Never configure a Cinematic session at 60.
+            // Cinematic uses its separate Apple-reported frame-rate range.
             if captureMode == .cinematic && preset.fps > CameraLens.cinematicMaximumFPS {
                 var compatible = preset
                 compatible.fps = CameraLens.cinematicMaximumFPS
@@ -56,6 +65,20 @@ final class StreamEngine: ObservableObject {
                 defaults.set(compatible.fps, forKey: Keys.fps)
                 applyCameraSettings()
                 showNotice("Cinematic capture is limited to 30 fps. Switched to 30 fps.")
+                return
+            }
+
+            let rates = lens.supportedFrameRates(for: preset.resolution,
+                                                 depthMode: captureMode == .depth,
+                                                 cinematicMode: captureMode == .cinematic)
+            if !rates.isEmpty, !rates.contains(preset.fps) {
+                var compatible = preset
+                compatible.fps = Self.closestFrameRate(to: preset.fps, from: rates)
+                self.preset = compatible
+                defaults.set(compatible.resolution.rawValue, forKey: Keys.resolution)
+                defaults.set(compatible.fps, forKey: Keys.fps)
+                applyCameraSettings()
+                showNotice("Selected camera does not support \(preset.fps) fps here. Switched to \(compatible.fps) fps.")
                 return
             }
             defaults.set(preset.resolution.rawValue, forKey: Keys.resolution)
@@ -338,8 +361,9 @@ final class StreamEngine: ObservableObject {
         // New lens or format: tell the PC what the camera can do now.
         camera.onDepth = { depth in effects.updateDepth(depth) }
         camera.onFaces = { faces in effects.updateFaces(faces) }
-        camera.onConfigured = { device, lens in
-            let caps = capabilities(of: device, lens: lens, preset: preset())
+        camera.onConfigured = { device, lens, depth, cinematic in
+            let caps = capabilities(of: device, lens: lens, preset: preset(),
+                                    depth: depth, cinematic: cinematic)
             onCapabilities(caps)
             var message = caps
             message["codec"] = codec().rawValue
@@ -358,8 +382,10 @@ final class StreamEngine: ObservableObject {
         }
     }
 
-    private nonisolated static func capabilities(of device: AVCaptureDevice, lens: CameraLens, preset: StreamPreset) -> [String: Any] {
-        var caps = CameraControl.capabilities(of: device, lens: lens, preset: preset)
+    private nonisolated static func capabilities(of device: AVCaptureDevice, lens: CameraLens, preset: StreamPreset,
+                                                 depth: Bool = false, cinematic: Bool = false) -> [String: Any] {
+        var caps = CameraControl.capabilities(of: device, lens: lens, preset: preset,
+                                              depth: depth, cinematic: cinematic)
         caps["filters"] = ColorFilter.allCases.map(\.rawValue).joined(separator: ",")
         caps["microphone"] = AVCaptureDevice.default(for: .audio) != nil
         caps["teleTitle"] = CameraLens.telephoto.title
@@ -566,6 +592,11 @@ final class StreamEngine: ObservableObject {
         }
     }
 
+    private static func closestFrameRate(to requested: Int, from supported: [Int]) -> Int {
+        guard !supported.isEmpty else { return 30 }
+        return supported.last(where: { $0 <= requested }) ?? supported[0]
+    }
+
     private func applyCameraSettings() {
         guard started else { return }
         errorMessage = nil
@@ -615,8 +646,11 @@ final class StreamEngine: ObservableObject {
         // fallback query only until the cache is populated.
         let currentPreset = preset
         let currentCodec = videoCodec
+        let currentDepth = captureMode == .depth
+        let currentCinematic = captureMode == .cinematic
         camera.readDevice { [weak self] device, lens in
-            let caps = Self.capabilities(of: device, lens: lens, preset: currentPreset)
+            let caps = Self.capabilities(of: device, lens: lens, preset: currentPreset,
+                                         depth: currentDepth, cinematic: currentCinematic)
             Task { @MainActor in self?.cachedCameraCapabilities = caps }
             var message = caps
             message["codec"] = currentCodec.rawValue
@@ -659,7 +693,8 @@ final class StreamEngine: ObservableObject {
             var caps = capabilitySnapshot
             if caps.isEmpty {
                 caps = Self.capabilities(of: device, lens: lens,
-                                         preset: StreamPreset(resolution: .fullHD, fps: 30))
+                                         preset: StreamPreset(resolution: .fullHD, fps: 30),
+                                         depth: captureMode == .depth, cinematic: captureMode == .cinematic)
                 Task { @MainActor in self?.cachedCameraCapabilities = caps }
             }
             self?.camera.readCinematicAperture { aperture, apertureMin, apertureMax, cinematicEnabled in
