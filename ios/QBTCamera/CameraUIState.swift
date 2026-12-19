@@ -78,7 +78,8 @@ struct CameraUIState: Equatable {
         manualFocus = flag(caps, "manualFocus", true)
         cinematicAvailable = flag(caps, "cinematicAvailable", false)
         frontFramingAvailable = flag(caps, "frontFramingAvailable", false)
-        highFrameRateEnabled = flag(caps, "highFrameRateEnabled", false)
+        highFrameRateEnabled = flag(caps, "highFrameRateEnabled",
+                                    flag(state, "highFrameRateEnabled", false))
         if let advertised = caps["frameRates"] as? String {
             let frameRateList = advertised.split(separator: ",")
                 .compactMap { Int($0) }
