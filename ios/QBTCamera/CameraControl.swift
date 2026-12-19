@@ -102,11 +102,18 @@ enum CameraControl {
         let apertureMin: Double
         let apertureMax: Double
         if #available(iOS 26.0, *) {
-            apertureMin = max(2, finite(format.minSimulatedAperture))
-            apertureMax = min(16, finite(format.maxSimulatedAperture))
+            let minimum = finite(format.minSimulatedAperture)
+            let maximum = finite(format.maxSimulatedAperture)
+            if minimum > 0, maximum >= minimum {
+                apertureMin = minimum
+                apertureMax = maximum
+            } else {
+                apertureMin = 2
+                apertureMax = 2 // zero is Apple's "not supported" sentinel
+            }
         } else {
             apertureMin = 2
-            apertureMax = 16
+            apertureMax = 2
         }
         // This capability describes the compatible Standard front-camera path, not
         // the currently active format. Keep the UI control visible in Cinematic/depth
