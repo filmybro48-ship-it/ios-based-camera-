@@ -211,8 +211,17 @@ final class StreamEngine: ObservableObject {
                 guard let self else { return }
                 self.errorMessage = error.localizedDescription
                 if self.captureMode == .cinematic {
-                    self.captureMode = .standard
-                    self.showNotice("Cinematic isn't supported at this resolution, frame rate or lens. Standard mode restored.")
+                    if self.preset.fps > 30 {
+                        // Apple's Cinematic-specific format range is narrower than normal video.
+                        // Retry at 30 fps before giving up on the selected Cinematic camera.
+                        var compatiblePreset = self.preset
+                        compatiblePreset.fps = 30
+                        self.preset = compatiblePreset
+                        self.showNotice("This Cinematic format is limited to 30 fps. Switched to 30 fps.")
+                    } else {
+                        self.captureMode = .standard
+                        self.showNotice("Cinematic isn't supported at this resolution or lens. Standard mode restored.")
+                    }
                 }
             }
         }
