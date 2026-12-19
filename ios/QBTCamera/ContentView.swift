@@ -246,14 +246,25 @@ struct ContentView: View {
                 .padding(3)
                 .glass(in: Capsule())
 
-                if engine.cameraState.zoom > 1.01 {
-                    Text(String(format: "%.1f×", engine.cameraState.zoom))
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .contentTransition(.numericText(value: engine.cameraState.zoom))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .glass(in: Capsule())
-                        .transition(.scale.combined(with: .opacity))
+                HStack(spacing: 4) {
+                    ForEach([1.0, 2.0, 3.0], id: \.self) { factor in
+                        let state = engine.cameraState
+                        let available = factor >= state.minZoom && factor <= state.maxZoom
+                        let selected = abs(state.zoom - factor) < 0.12
+                        Button {
+                            engine.perform(["cmd": "zoom", "value": factor])
+                        } label: {
+                            Text(String(format: "%.0f×", factor))
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                .foregroundStyle(available ? .white : .white.opacity(0.3))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .background(selected ? Palette.accent.opacity(0.9) : Color.clear, in: Capsule())
+                                .glass(in: Capsule())
+                        }
+                        .buttonStyle(PressableStyle())
+                        .disabled(!available)
+                    }
                 }
 
                 GlassIconButton(systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right",
