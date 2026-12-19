@@ -116,7 +116,8 @@ enum CameraControl {
             if cinematic, #available(iOS 26.0, *),
                let selection = lens.cinematicSelection(for: preset) {
                 let ratios = selection.format.supportedDynamicAspectRatios
-                frontFramingAvailable = ratios.contains(.ratio9x16) && ratios.contains(.ratio16x9)
+                frontFramingAvailable = selection.device.deviceType == .builtInUltraWideCamera
+                    && ratios.contains(.ratio9x16) && ratios.contains(.ratio16x9)
             } else if !cinematic, let frontDevice = CameraLens.front.device {
                 frontFramingAvailable = CameraLens.frontFramingFormat(on: frontDevice, preset: preset) != nil
             } else {
