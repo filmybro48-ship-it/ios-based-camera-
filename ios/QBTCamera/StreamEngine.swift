@@ -530,17 +530,16 @@ final class StreamEngine: ObservableObject {
     }
 
     /// Change framing only after AVFoundation confirms the new Center Stage crop.
-    /// The same entry point is used by the iPhone UI and the Windows host command.
+    /// In Cinematic/depth modes, remember the preference without changing capture mode;
+    /// it is applied when a compatible Standard front-camera graph is selected.
     func setFrontFraming(landscape: Bool) {
         guard lens == .front, cameraState.frontFramingAvailable else {
-            showNotice("Front framing is unavailable for the selected camera format.")
+            showNotice("Front framing is unavailable at this resolution and frame rate.")
             return
         }
-        if captureMode == .cinematic {
-            // The new Standard session applies the requested ratio before its first frame.
-            // Do not race the asynchronous initial crop with a second device-configuration lock.
+        if captureMode != .standard {
             frontFramingLandscape = landscape
-            captureMode = .standard
+            showNotice("Framing preference saved. It will apply in Standard mode.")
             return
         }
         camera.setFrontFraming(landscape: landscape) { [weak self] success in
