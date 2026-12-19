@@ -14,7 +14,7 @@ enum CameraControl {
     static let zoomLimit: CGFloat = 15
 
     /// Called on the capture session queue with the device locked for configuration.
-    static func apply(_ command: [String: Any], to device: AVCaptureDevice) {
+    static func apply(_ command: [String: Any], to device: AVCaptureDevice, cinematic: Bool = false) {
         guard let name = command["cmd"] as? String else { return }
         func number(_ key: String) -> Double? { (command[key] as? NSNumber)?.doubleValue }
 
@@ -48,9 +48,10 @@ enum CameraControl {
             gains.blueGain = gains.blueGain.clamped(1, maxGain)
             device.setWhiteBalanceModeLocked(with: gains)
         case "focusAuto":
+            guard !cinematic else { return }
             if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
         case "focusManual":
-            guard device.isLockingFocusWithCustomLensPositionSupported, let position = number("lensPosition") else { return }
+            guard !cinematic, device.isLockingFocusWithCustomLensPositionSupported, let position = number("lensPosition") else { return }
             device.setFocusModeLocked(lensPosition: Float(position).clamped(0, 1))
         case "zoom":
             guard let value = number("value") else { return }
