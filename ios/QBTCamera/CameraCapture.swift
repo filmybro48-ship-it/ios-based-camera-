@@ -40,6 +40,9 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     private let sessionQueue = DispatchQueue(label: "qbt.camera.session")
     private let videoQueue = DispatchQueue(label: "qbt.camera.video", qos: .userInteractive)
+    // Metadata is not on the sample-buffer callback queue: face rectangles must never
+    // delay delivery of the next 4K frame.
+    private let metadataQueue = DispatchQueue(label: "qbt.camera.metadata", qos: .userInitiated)
     /// Capture callbacks only retain and enqueue buffers. Vision/Core Image/encoding never run on AVFoundation's callback queue.
     private let frameProcessingQueue = DispatchQueue(label: "qbt.camera.processing", qos: .userInteractive)
     private let framePipelineLock = NSLock()
@@ -51,6 +54,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var metricHandoffDrops = 0
     private let output = AVCaptureVideoDataOutput()
     private let metadataOutput = AVCaptureMetadataOutput()
+    private let videoSizeLock = NSLock()
     private var videoSize = CGSize.zero
     private var input: AVCaptureDeviceInput?
     private let depthOutput = AVCaptureDepthDataOutput()
@@ -403,7 +407,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
         if !session.outputs.contains(metadataOutput), session.canAddOutput(metadataOutput) {
             session.addOutput(metadataOutput)
-            metadataOutput.setMetadataObjectsDelegate(self, queue: videoQueue)
+            metadataOutput.setMetadataObjectsDelegate(self, queue: metadataQueue)
         }
         if depth {
             if !session.outputs.contains(depthOutput), session.canAddOutput(depthOutput) {
@@ -529,7 +533,10 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                   cinematicFormat.isCinematicVideoCaptureSupported,
                   let cinematicRange = cinematicFormat.videoFrameRateRangeForCinematicVideo,
                   cinematicRange.minFrameRate <= Double(preset.fps),
-                  Double(preset.fps) <= cinematicRange.maxFrameRate else {
+                  Double(preset.fps) <= cinematicRange.maxFrameRate,
+                  cinematicFormat.videoSupportedFrameRateRanges.contains(where: {
+                      $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
+                  }) else {
                 throw CaptureError.cinematicUnavailable("selected camera format does not support the requested Cinematic size and frame rate")
             }
             candidates = [cinematicFormat]
@@ -684,7 +691,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject],
                         from connection: AVCaptureConnection) {
-        guard videoSize.width > 0, videoSize.height > 0,
+        let currentVideoSize = videoSizeLock.withLock { videoSize }
+        guard currentVideoSize.width > 0, currentVideoSize.height > 0,
               let videoConnection = self.output.connection(with: .video) else { return }
         var rects: [CGRect] = []
         for object in metadataObjects where object.type == .face {
@@ -692,8 +700,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             let b = transformed.bounds
             let norm: CGRect
             if b.width > 1.0 || b.height > 1.0 || b.minX > 1.0 || b.minY > 1.0 {
-                norm = CGRect(x: b.minX / videoSize.width,
-                              y: 1.0 - (b.maxY / videoSize.height),
+                norm = CGRect(x: b.minX / currentVideoSize.width,
+                              y: 1.0 - (b.maxY / currentVideoSize.height),
                               width: b.width / videoSize.width,
                               height: b.height / videoSize.height)
             } else {
@@ -717,7 +725,9 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        videoSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
+        videoSizeLock.withLock {
+            videoSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
+        }
         frameClock.withLock { lastFrameTime = CACurrentMediaTime() }
         metricFrames += 1
         emitCaptureMetricsIfNeeded()
