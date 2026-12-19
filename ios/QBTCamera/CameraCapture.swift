@@ -555,7 +555,13 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             }
             let dimensions = CMVideoFormatDescriptionGetDimensions(cinematicFormat.formatDescription)
             let (width, height) = preset.dimensions
-            guard dimensions.width == width, dimensions.height == height,
+            let exactDimensions = dimensions.width == width && dimensions.height == height
+            let centerStageFrontFormat = lens == .front
+                && dimensions.width == dimensions.height
+                && dimensions.width >= width
+                && cinematicFormat.supportedDynamicAspectRatios.contains(.ratio9x16)
+                && cinematicFormat.supportedDynamicAspectRatios.contains(.ratio16x9)
+            guard (exactDimensions || centerStageFrontFormat),
                   cinematicFormat.isCinematicVideoCaptureSupported,
                   let cinematicRange = cinematicFormat.videoFrameRateRangeForCinematicVideo,
                   cinematicRange.minFrameRate <= Double(preset.fps),
