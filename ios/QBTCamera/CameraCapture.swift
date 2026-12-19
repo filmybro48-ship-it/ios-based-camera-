@@ -297,8 +297,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         // Center Stage auto-framing can hide the front TrueDepth Cinematic formats.
         // Mirror the working Cloude Camera setup, and restore the user's prior state
         // when leaving front Cinematic mode.
-        if #available(iOS 26.0, *), lens == .front {
-            if cinematic {
+        if #available(iOS 26.0, *) {
+            if cinematic && lens == .front {
                 if previousCenterStageEnabled == nil {
                     previousCenterStageEnabled = AVCaptureDevice.isCenterStageEnabled
                 }
@@ -421,8 +421,10 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             dynamicFront = !cinematic && !depth && lens == .front && device.position == .front
                 && device.deviceType == .builtInUltraWideCamera
                 && device.formats.contains { format in
+                    let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
                     let ratios = format.supportedDynamicAspectRatios
-                    return ratios.contains(.ratio9x16) && ratios.contains(.ratio16x9)
+                    return dimensions.width == dimensions.height
+                        && ratios.contains(.ratio9x16) && ratios.contains(.ratio16x9)
                         && format.videoSupportedFrameRateRanges.contains {
                             $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
                         }
@@ -442,7 +444,9 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             }
             if dynamicFront {
                 guard #available(iOS 26.0, *) else { return false }
-                return format.supportedDynamicAspectRatios.contains(.ratio9x16)
+                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                return dimensions.width == dimensions.height
+                    && format.supportedDynamicAspectRatios.contains(.ratio9x16)
                     && format.supportedDynamicAspectRatios.contains(.ratio16x9)
                     && format.videoSupportedFrameRateRanges.contains {
                         $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
