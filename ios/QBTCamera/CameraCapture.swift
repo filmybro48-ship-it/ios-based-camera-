@@ -47,6 +47,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var metricWindowStart = CACurrentMediaTime()
     private var metricFrames = 0
     private var metricDroppedFrames = 0
+    private var metricAVFoundationDrops = 0
+    private var metricHandoffDrops = 0
     private let output = AVCaptureVideoDataOutput()
     private let metadataOutput = AVCaptureMetadataOutput()
     private var videoSize = CGSize.zero
@@ -506,89 +508,10 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 && device.deviceType == .builtInUltraWideCamera
                 && device.formats.contains { format in
                     let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-                    let ratios = format.supportedDynamicAspectRatios
-                    return dimensions.width == dimensions.height
-                        && ratios.contains(.ratio9x16) && ratios.contains(.ratio16x9)
-                        && format.videoSupportedFrameRateRanges.contains {
-                            $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
-                        }
-                }
-        } else {
-            dynamicFront = false
-        }
-        let candidates = device.formats.filter { format in
-            if cinematic {
-                guard #available(iOS 26.0, *), format.isCinematicVideoCaptureSupported,
-                      let range = format.videoFrameRateRangeForCinematicVideo,
-                      let cinematicFormat, format === cinematicFormat else { return false }
-                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-                let (width, height) = preset.dimensions
-                return dimensions.width == width && dimensions.height == height
-                    && range.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= range.maxFrameRate
-            }
-            if dynamicFront {
-                guard #available(iOS 26.0, *) else { return false }
-                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-                return dimensions.width == dimensions.height
-                    && format.supportedDynamicAspectRatios.contains(.ratio9x16)
-                    && format.supportedDynamicAspectRatios.contains(.ratio16x9)
-                    && format.videoSupportedFrameRateRanges.contains {
-                        $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
-                    }
-            }
-            return Self.matches(format, preset, depth: depth)
-        }
-        if cinematic && candidates.isEmpty {
-            throw CaptureError.cinematicUnavailable("selected Cinematic device no longer exposes its exact requested format")
-        }
-        let (targetWidth, height) = preset.dimensions
-        let ordered: [AVCaptureDevice.Format]
-        if dynamicFront {
-            ordered = candidates.sorted {
-                let a = CMVideoFormatDescriptionGetDimensions($0.formatDescription).width
-                let b = CMVideoFormatDescriptionGetDimensions($1.formatDescription).width
-                let ap = a < targetWidth ? Int64.max / 4 : abs(Int64(a) - Int64(targetWidth))
-                let bp = b < targetWidth ? Int64.max / 4 : abs(Int64(b) - Int64(targetWidth))
-                return ap < bp
-            }
-        } else {
-            ordered = candidates.sorted {
-                (CMVideoFormatDescriptionGetDimensions($0.formatDescription).height == height ? 0 : 1)
-                    < (CMVideoFormatDescriptionGetDimensions($1.formatDescription).height == height ? 0 : 1)
-            }
-        }
-        // Cinematic formats expose a dedicated frame-rate range. Do not reject a
-        // valid Cinematic format using the ordinary videoSupportedFrameRateRanges.
-        let supportsRequestedFPS: (AVCaptureDevice.Format) -> Bool = { format in
-            if cinematic {
-                if #available(iOS 26.0, *), let range = format.videoFrameRateRangeForCinematicVideo {
-                    return range.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= range.maxFrameRate
-                }
-                return false
-            }
-            return format.supports(fps: preset.fps)
-        }
-        guard let format = ordered.first(where: supportsRequestedFPS) else {
-            if cinematic {
-                throw CaptureError.cinematicUnavailable("no selected format supports \(preset.fps) fps in its Cinematic frame-rate range")
-            }
-            throw CaptureError.formatUnavailable
-        }
-        let fps = preset.fps
-
-        try device.lockForConfiguration()
-        defer { device.unlockForConfiguration() }
-        device.activeFormat = format
-        if supportsRequestedFPS(format) {
-            // Do not let iOS silently change a requested 60 fps stream to 30/24 in low light.
-            // Exposure time must be managed independently of the requested frame cadence.
-            device.isAutoVideoFrameRateEnabled = false
-            let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
-            device.activeVideoMinFrameDuration = duration
-            device.activeVideoMaxFrameDuration = duration
-            let actualMaxFPS = 1.0 / device.activeVideoMinFrameDuration.seconds
-            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            print("QBT Capture format: device=\(device.deviceType.rawValue), \(dimensions.width)x\(dimensions.height), requested=\(fps), active=\(actualMaxFPS), autoFPS=\(device.isAutoVideoFrameRateEnabled)")
+            let frameRanges = format.videoSupportedFrameRateRanges.map {
+                "\\($0.minFrameRate)-\\($0.maxFrameRate)"
+            }.joined(separator: ",")
+            print("QBT Capture format: device=\\(device.deviceType.rawValue), \\(dimensions.width)x\\(dimensions.height), ranges=[\\(frameRanges)], requested=\\(fps), active=\\(actualMaxFPS), minDuration=\\(device.activeVideoMinFrameDuration.seconds), maxDuration=\\(device.activeVideoMaxFrameDuration.seconds), autoFPS=\\(device.isAutoVideoFrameRateEnabled), pressure=\\(device.systemPressureState.level.rawValue), thermal=\\(ProcessInfo.processInfo.thermalState.rawValue)")
             guard abs(actualMaxFPS - Double(fps)) < 0.1 else {
                 throw CaptureError.formatUnavailable
             }
@@ -705,6 +628,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
         guard accepted else {
             metricDroppedFrames += 1
+            metricHandoffDrops += 1
             emitCaptureMetricsIfNeeded()
             return
         }
@@ -720,6 +644,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard output === self.output else { return }
         metricDroppedFrames += 1
+        metricAVFoundationDrops += 1
         emitCaptureMetricsIfNeeded()
     }
 
@@ -730,9 +655,14 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         guard elapsed >= 1 else { return }
         let measuredFPS = Double(metricFrames) / elapsed
         let dropped = metricDroppedFrames
+        let avfDrops = metricAVFoundationDrops
+        let handoffDrops = metricHandoffDrops
         metricFrames = 0
         metricDroppedFrames = 0
+        metricAVFoundationDrops = 0
+        metricHandoffDrops = 0
         metricWindowStart = now
+        print("QBT Capture metrics: output=\\(String(format: "%.1f", measuredFPS)) fps, AVFoundation drops=\\(avfDrops), app handoff drops=\\(handoffDrops)")
         onCaptureMetrics?(measuredFPS, dropped)
     }
 }
