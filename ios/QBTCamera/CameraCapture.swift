@@ -356,7 +356,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
-    /// Report pressure, but never silently rewrite a requested 60 fps stream to 20/15 fps.
+    /// Report pressure, but never silently rewrite a requested frame rate to a lower cadence.
     /// The measured capture/encode counters tell the user when the device can no longer sustain it.
     private func applyPressure(_ device: AVCaptureDevice) {
         let level = device.systemPressureState.level
