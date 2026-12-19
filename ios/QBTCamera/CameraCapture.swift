@@ -740,9 +740,10 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         emitCaptureMetricsIfNeeded()
 
         // A bounded handoff prevents expensive 4K effects from blocking AVFoundation's
-        // serial sample-buffer callback queue. Retain at most two camera surfaces.
+        // serial sample-buffer callback queue. Retain at most three camera surfaces so
+        // 100/120 fps capture can absorb short scheduling jitter without growing a queue.
         let accepted = framePipelineLock.withLock { () -> Bool in
-            guard processingFramesInFlight < 2 else { return false }
+            guard processingFramesInFlight < 3 else { return false }
             processingFramesInFlight += 1
             return true
         }
