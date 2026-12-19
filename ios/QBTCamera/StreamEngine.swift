@@ -66,15 +66,6 @@ final class StreamEngine: ObservableObject {
             camera.setOrientation(orientation)
         }
     }
-    /// Native front sensor crop: changes the output aspect ratio without rotating the handset.
-    @Published var frontFramingLandscape: Bool {
-        didSet {
-            guard frontFramingLandscape != oldValue else { return }
-            defaults.set(frontFramingLandscape, forKey: Keys.frontFramingLandscape)
-            camera.setFrontFraming(landscape: frontFramingLandscape)
-            refreshState()
-        }
-    }
     /// Send the iPhone microphone to the PC.
     @Published var audioEnabled: Bool {
         didSet {
@@ -113,7 +104,6 @@ final class StreamEngine: ObservableObject {
         static let resolution = "resolution"
         static let fps = "fps"
         static let orientation = "orientation"
-        static let frontFramingLandscape = "frontFramingLandscape"
         static let codec = "videoCodec"
         static let cinematic = "cinematicEnabled" // legacy preference key
         static let captureMode = "captureMode"
@@ -164,7 +154,6 @@ final class StreamEngine: ObservableObject {
             resolution: defaults.string(forKey: Keys.resolution).flatMap(StreamResolution.init(rawValue:)) ?? .fullHD,
             fps: StreamPreset.frameRates.contains(savedFPS) ? savedFPS : 30)
         orientation = defaults.string(forKey: Keys.orientation).flatMap(VideoOrientation.init(rawValue:)) ?? .auto
-        frontFramingLandscape = defaults.bool(forKey: Keys.frontFramingLandscape)
         videoCodec = defaults.string(forKey: Keys.codec).flatMap(VideoCodec.init(rawValue:)) ?? .h264
         let savedCaptureMode = defaults.string(forKey: Keys.captureMode).flatMap(CaptureMode.init(rawValue:))
         captureMode = savedCaptureMode ?? (defaults.bool(forKey: Keys.cinematic) ? .cinematic : .standard)
@@ -179,8 +168,7 @@ final class StreamEngine: ObservableObject {
         }
 
         Self.connectPipeline(camera: camera, effects: effects, preview: preview, encoder: encoder, auxEncoder: auxEncoder,
-                             server: server, preset: { [weak self] in self?.preset ?? StreamPreset(resolution: .fullHD, fps: 30) },
-                             codec: { [weak self] in self?.videoCodec ?? .h264 })
+                             server: server, preset: { [weak self] in self?.preset ?? StreamPreset(resolution: .fullHD, fps: 30) })
         Self.connectAudio(camera: camera, resampler: resampler, meter: audioMeter, server: server)
         server.onClientChanged = { [weak self] name in
             Task { @MainActor in
@@ -206,7 +194,7 @@ final class StreamEngine: ObservableObject {
     /// Nonisolated so these per-frame closures are not tied to the main actor.
     private nonisolated static func connectPipeline(camera: CameraCapture, effects: VideoEffects, preview: PreviewSink,
                                                    encoder: VideoEncoder, auxEncoder: VideoEncoder, server: StreamServer,
-                                                   preset: @escaping () -> StreamPreset, codec: @escaping () -> VideoCodec) {
+                                                   preset: @escaping () -> StreamPreset) {
         effects.onAuxFrame = { buffer, pts in
             if server.hasClient { auxEncoder.encode(buffer, pts: pts) }
         }
@@ -235,9 +223,9 @@ final class StreamEngine: ObservableObject {
         camera.onDepth = { depth in effects.updateDepth(depth) }
         camera.onFaces = { faces in effects.updateFaces(faces) }
         camera.onConfigured = { device, lens in
-            var caps = capabilities(of: device, lens: lens, preset: preset())
-            caps["codec"] = codec().rawValue
-            if let json = CameraControl.encode(caps) { server.sendMessage(json) }
+            if let json = CameraControl.encode(capabilities(of: device, lens: lens, preset: preset())) {
+                server.sendMessage(json)
+            }
         }
     }
 
@@ -256,7 +244,6 @@ final class StreamEngine: ObservableObject {
         var caps = CameraControl.capabilities(of: device, lens: lens, preset: preset)
         caps["filters"] = ColorFilter.allCases.map(\.rawValue).joined(separator: ",")
         caps["microphone"] = AVCaptureDevice.default(for: .audio) != nil
-        caps["codec"] = "h264"
         caps["teleTitle"] = CameraLens.telephoto.title
         // Which depth sensor feeds the portrait effect right now.
         caps["depth"] = device.deviceType == .builtInLiDARDepthCamera ? "lidar"
@@ -424,11 +411,6 @@ final class StreamEngine: ObservableObject {
         server.sendMessage(data)
     }
 
-    func toggleFrontFraming() {
-        guard lens == .front, cameraState.frontFramingAvailable, captureMode != .cinematic else { return }
-        frontFramingLandscape.toggle()
-    }
-
     private func applyCameraSettings() {
         guard started else { return }
         errorMessage = nil
@@ -438,8 +420,7 @@ final class StreamEngine: ObservableObject {
         auxEncoder.configure(fps: preset.fps, bitrate: 3_000_000, codec: videoCodec)
         server.setFrameRate(preset.fps)
         camera.start(lens: lens, preset: preset, orientation: orientation,
-                     depth: captureMode == .depth, cinematic: captureMode == .cinematic,
-                     frontFramingLandscape: frontFramingLandscape)
+                     depth: captureMode == .depth, cinematic: captureMode == .cinematic)
     }
 
     private func applyAudio() {
@@ -466,11 +447,10 @@ final class StreamEngine: ObservableObject {
     private func sendCapabilities() {
         let server = server
         let currentPreset = preset
-        let currentCodec = videoCodec
         camera.readDevice { device, lens in
-            var caps = Self.capabilities(of: device, lens: lens, preset: currentPreset)
-            caps["codec"] = currentCodec.rawValue
-            if let json = CameraControl.encode(caps) { server.sendMessage(json) }
+            if let json = CameraControl.encode(Self.capabilities(of: device, lens: lens, preset: currentPreset)) {
+                server.sendMessage(json)
+            }
         }
     }
 
@@ -496,7 +476,6 @@ final class StreamEngine: ObservableObject {
             "fps": preset.fps,
             "codec": videoCodec.rawValue,
             "orientation": orientation.rawValue,
-            "frontFramingLandscape": frontFramingLandscape,
         ]
         if let roundTripMillis { extras["rttMs"] = roundTripMillis }
         extras.merge(Self.dictionary(of: effects.current)) { _, effect in effect }

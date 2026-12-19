@@ -38,13 +38,14 @@ enum CameraLens: String, CaseIterable, Identifiable {
             let discovery = AVCaptureDevice.DiscoverySession(
                 deviceTypes: [.builtInUltraWideCamera, .builtInWideAngleCamera],
                 mediaType: .video, position: .front)
-            discovery.devices.first ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+            return discovery.devices.first ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
         }
     }
 
     /// Native Cinematic capture is only available through the dual-wide rear camera
     /// and TrueDepth front camera. Do not silently substitute an unrelated lens.
     var cinematicDevice: AVCaptureDevice? {
+        guard #available(iOS 26.0, *) else { return nil }
         let position: AVCaptureDevice.Position
         let types: [AVCaptureDevice.DeviceType]
         switch self {

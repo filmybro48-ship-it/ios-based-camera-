@@ -49,8 +49,6 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var audioInput: AVCaptureDeviceInput?
     private var lens = CameraLens.wide
     private var orientation = VideoOrientation.auto
-    private var frontFramingLandscape = false
-    private var cinematicActive = false
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var rotationObservation: NSKeyValueObservation?
     private var pressureObservation: NSKeyValueObservation?
@@ -78,11 +76,9 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     /// Applies camera/quality/orientation and starts the session; safe to call again to reconfigure.
     /// `depth`: use the LiDAR / TrueDepth version of the lens when the format allows it.
-    func start(lens: CameraLens, preset: StreamPreset, orientation: VideoOrientation, depth: Bool = false,
-               cinematic: Bool = false, frontFramingLandscape: Bool = false) {
+    func start(lens: CameraLens, preset: StreamPreset, orientation: VideoOrientation, depth: Bool = false, cinematic: Bool = false) {
         sessionQueue.async { [self] in
             self.orientation = orientation
-            self.frontFramingLandscape = frontFramingLandscape
             do {
                 try configure(lens: lens, preset: preset, depth: depth && !cinematic, cinematic: cinematic)
             } catch {
@@ -158,24 +154,6 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         sessionQueue.async { [self] in
             self.orientation = orientation
             applyRotation(orientation.fixedAngle ?? rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? 0)
-        }
-    }
-
-    /// Apply the Center Stage front sensor's native aspect-ratio crop without rotating the phone.
-    func setFrontFraming(landscape: Bool) {
-        sessionQueue.async { [self] in
-            guard lens == .front, let device = input?.device,
-                  device.position == .front, device.deviceType == .builtInUltraWideCamera else { return }
-            guard #available(iOS 26.0, *) else { return }
-            let ratio: AVCaptureDevice.AspectRatio = landscape ? .ratio16x9 : .ratio9x16
-            guard device.activeFormat.supportedDynamicAspectRatios.contains(ratio),
-                  (try? device.lockForConfiguration()) != nil else { return }
-            device.setDynamicAspectRatio(ratio, completionHandler: { [weak self] _, error in
-                if let error { self?.onError?(error) }
-            })
-            device.unlockForConfiguration()
-            self.frontFramingLandscape = landscape
-            self.applyRotation(0)
         }
     }
 
@@ -264,7 +242,6 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     private func configure(lens: CameraLens, device: AVCaptureDevice, preset: StreamPreset, depth: Bool, cinematic: Bool) throws {
         self.lens = lens
-        self.cinematicActive = cinematic
         session.beginConfiguration()
         defer { session.commitConfiguration() }
 
@@ -299,22 +276,22 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
         try applyFormat(preset, to: device, depth: depth, cinematic: cinematic)
         if cinematic {
-            guard #available(iOS 26.0, *), let input else { throw CaptureError.cinematicUnavailable }
-            // Apple requires the exact metadata set when Cinematic is enabled. Assign it first:
-            // a mismatch can raise NSInvalidArgumentException and terminate the camera app.
-            guard !session.outputs.contains(depthOutput), input.isCinematicVideoCaptureSupported,
-                  device.activeFormat.isCinematicVideoCaptureSupported else { throw CaptureError.cinematicUnavailable }
-            let requiredTypes = metadataOutput.requiredMetadataObjectTypesForCinematicVideoCapture
-            guard !requiredTypes.isEmpty,
-                  Set(requiredTypes).isSubset(of: Set(metadataOutput.availableMetadataObjectTypes)) else {
+            guard #available(iOS 26.0, *), let input else {
                 throw CaptureError.cinematicUnavailable
             }
-            metadataOutput.metadataObjectTypes = requiredTypes
+            // Cinematic and depth output are mutually exclusive. The depth output was removed
+            // above before enabling the Cinematic render pipeline.
+            guard !session.outputs.contains(depthOutput),
+                  device.activeFormat.isCinematicVideoCaptureSupported else {
+                throw CaptureError.cinematicUnavailable
+            }
             input.isCinematicVideoCaptureEnabled = true
-            guard input.isCinematicVideoCaptureEnabled else { throw CaptureError.cinematicUnavailable }
+            guard input.isCinematicVideoCaptureEnabled else {
+                throw CaptureError.cinematicUnavailable
+            }
             input.simulatedAperture = device.activeFormat.defaultSimulatedAperture
-        } else if session.outputs.contains(metadataOutput) {
-            metadataOutput.metadataObjectTypes = metadataOutput.availableMetadataObjectTypes.contains(.face) ? [.face] : []
+            // Cinematic requires Apple's full metadata set; face-only metadata is not sufficient.
+            metadataOutput.metadataObjectTypes = metadataOutput.requiredMetadataObjectTypesForCinematicVideoCapture
         }
         presetFPS = preset.fps
         pressureObservation = device.observe(\.systemPressureState, options: [.new]) { [weak self] device, _ in
@@ -371,13 +348,6 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     private func applyFormat(_ preset: StreamPreset, to device: AVCaptureDevice, depth: Bool, cinematic: Bool) throws {
-        let dynamicFront: Bool
-        if #available(iOS 26.0, *) {
-            dynamicFront = !cinematic && !depth && lens == .front && device.position == .front
-                && device.deviceType == .builtInUltraWideCamera
-        } else {
-            dynamicFront = false
-        }
         let candidates = device.formats.filter { format in
             if cinematic {
                 guard #available(iOS 26.0, *), format.isCinematicVideoCaptureSupported else { return false }
@@ -388,33 +358,14 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                         $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
                     }
             }
-            if dynamicFront {
-                guard #available(iOS 26.0, *) else { return false }
-                return format.supportedDynamicAspectRatios.contains(.ratio9x16)
-                    && format.supportedDynamicAspectRatios.contains(.ratio16x9)
-                    && format.videoSupportedFrameRateRanges.contains {
-                        $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
-                    }
-            }
             return Self.matches(format, preset, depth: depth)
         }
         if cinematic && candidates.isEmpty { throw CaptureError.cinematicUnavailable }
-        if dynamicFront && candidates.isEmpty { throw CaptureError.cameraUnavailable }
-        let (targetWidth, height) = preset.dimensions
-        let ordered: [AVCaptureDevice.Format]
-        if dynamicFront {
-            ordered = candidates.sorted {
-                let a = CMVideoFormatDescriptionGetDimensions($0.formatDescription).width
-                let b = CMVideoFormatDescriptionGetDimensions($1.formatDescription).width
-                let ap = a < targetWidth ? Int64.max / 4 : abs(Int64(a) - Int64(targetWidth))
-                let bp = b < targetWidth ? Int64.max / 4 : abs(Int64(b) - Int64(targetWidth))
-                return ap < bp
-            }
-        } else {
-            ordered = candidates.sorted {
-                (CMVideoFormatDescriptionGetDimensions($0.formatDescription).height == height ? 0 : 1)
-                    < (CMVideoFormatDescriptionGetDimensions($1.formatDescription).height == height ? 0 : 1)
-            }
+        // Prefer the exact 16:9 size; a 4:3 depth format only when that's all there is.
+        let (_, height) = preset.dimensions
+        let ordered = candidates.sorted {
+            (CMVideoFormatDescriptionGetDimensions($0.formatDescription).height == height ? 0 : 1)
+                < (CMVideoFormatDescriptionGetDimensions($1.formatDescription).height == height ? 0 : 1)
         }
         guard let format = ordered.first(where: { $0.supports(fps: preset.fps) }) ?? ordered.first else { return }
         let fps = format.supports(fps: preset.fps) ? preset.fps : 30
@@ -431,11 +382,6 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         if format.isVideoHDRSupported {
             device.automaticallyAdjustsVideoHDREnabled = false
             device.isVideoHDREnabled = false
-        }
-        if #available(iOS 26.0, *), dynamicFront {
-            let ratio: AVCaptureDevice.AspectRatio = frontFramingLandscape ? .ratio16x9 : .ratio9x16
-            guard format.supportedDynamicAspectRatios.contains(ratio) else { throw CaptureError.cameraUnavailable }
-            device.setDynamicAspectRatio(ratio, completionHandler: nil)
         }
         if depth {
             // Largest float depth map the format offers (LiDAR ~320x240, TrueDepth ~640x480).
@@ -470,17 +416,10 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     private func applyRotation(_ angle: CGFloat) {
-        // Native front dynamic framing already sets the buffer orientation. A 90-degree
-        // connection rotation would undo the Center Stage portrait/landscape crop.
-        let effectiveAngle: CGFloat
-        if #available(iOS 26.0, *), lens == .front, let device = input?.device,
-           device.activeFormat.supportedDynamicAspectRatios.contains(.ratio9x16),
-           device.activeFormat.supportedDynamicAspectRatios.contains(.ratio16x9) {
-            effectiveAngle = 0
-        } else { effectiveAngle = angle }
+        // The depth map must turn with the picture, or it wouldn't line up with the person.
         for connection in [output.connection(with: .video), depthOutput.connection(with: .depthData)].compactMap({ $0 }) {
-            guard connection.isVideoRotationAngleSupported(effectiveAngle), connection.videoRotationAngle != effectiveAngle else { continue }
-            connection.videoRotationAngle = effectiveAngle
+            guard connection.isVideoRotationAngleSupported(angle), connection.videoRotationAngle != angle else { continue }
+            connection.videoRotationAngle = angle
         }
     }
 
