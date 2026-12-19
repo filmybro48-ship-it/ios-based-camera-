@@ -104,6 +104,12 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             do {
                 try configure(lens: lens, preset: preset, depth: depth && !cinematic, cinematic: cinematic)
             } catch {
+                // If a Standard reconfiguration failed after the new input was added,
+                // bring that valid input back up rather than leaving the preview black.
+                // Format availability is checked before stopping the previous session.
+                if !cinematic, input != nil {
+                    applyInitialFrontFraming(lens: self.lens)
+                }
                 onError?(error)
                 return
             }
