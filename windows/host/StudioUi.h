@@ -22,7 +22,8 @@ struct HostStatus {
     std::wstring route; // "USB" or "Wi-Fi 192.168.1.5"
     bool usb = false;
     int width = 0, height = 0;
-    double fps = 0, megabits = 0;
+    double fps = 0, decodeFPS = 0, megabits = 0;
+    int renderDrops = 0;
     bool cameraInstalled = false, cameraInUse = false;
     std::wstring error;
 };
