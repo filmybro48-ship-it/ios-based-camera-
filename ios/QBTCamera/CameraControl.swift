@@ -13,7 +13,7 @@ import VideoToolbox
 enum CameraControl {
     /// Zoom beyond this is too blurry to be useful for a webcam.
     static let zoomLimit: CGFloat = 15
-
+    // Hardware probing creates a VideoToolbox session. Do it once, not on every 250 ms state refresh.\n    private static let hardwareHEVCAvailable = supportsHardwareHEVCEncoding()\n
     /// Called on the capture session queue with the device locked for configuration.
     static func apply(_ command: [String: Any], to device: AVCaptureDevice, cinematic: Bool = false) {
         guard let name = command["cmd"] as? String else { return }
@@ -95,7 +95,7 @@ enum CameraControl {
 
     static func capabilities(of device: AVCaptureDevice, lens: CameraLens, preset: StreamPreset) -> [String: Any] {
         let format = device.activeFormat
-        let hevcAvailable = supportsHardwareHEVCEncoding()
+        let hevcAvailable = hardwareHEVCAvailable
         let apertureMin: Double
         let apertureMax: Double
         if #available(iOS 26.0, *) {
@@ -105,20 +105,18 @@ enum CameraControl {
             apertureMin = 2
             apertureMax = 16
         }
+        // The framing command can only change the active format's ratio. Do not
+        // advertise the control because some OTHER format on the same camera supports it.
         let frontFramingAvailable: Bool
         if #available(iOS 26.0, *), lens == .front,
-           let centerStage = AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .front) {
-            // Query the Center Stage camera independently of the currently selected input.
-            // This keeps the framing control visible even while front Cinematic uses TrueDepth.
-            frontFramingAvailable = centerStage.formats.contains { candidate in
-                let dimensions = CMVideoFormatDescriptionGetDimensions(candidate.formatDescription)
-                return dimensions.width == dimensions.height
-                    && candidate.supportedDynamicAspectRatios.contains(.ratio9x16)
-                    && candidate.supportedDynamicAspectRatios.contains(.ratio16x9)
-                    && candidate.videoSupportedFrameRateRanges.contains {
-                        $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
-                    }
-            }
+           device.position == .front, device.deviceType == .builtInUltraWideCamera {
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            frontFramingAvailable = dimensions.width == dimensions.height
+                && format.supportedDynamicAspectRatios.contains(.ratio9x16)
+                && format.supportedDynamicAspectRatios.contains(.ratio16x9)
+                && format.videoSupportedFrameRateRanges.contains {
+                    $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
+                }
         } else { frontFramingAvailable = false }
         return [
             "evt": "caps",
@@ -143,7 +141,7 @@ enum CameraControl {
             "minSimulatedAperture": apertureMin,
             "maxSimulatedAperture": apertureMax,
             "depthAvailable": lens.depthDevice != nil,
-            "cinematicAvailable": cinematicSupported(by: lens.cinematicDevice, preset: preset),
+            "cinematicAvailable": cinematicSupported(by: lens, preset: preset),
             "captureModes": captureModes(for: lens, preset: preset).joined(separator: ","),
         ]
     }
@@ -151,21 +149,14 @@ enum CameraControl {
     private static func captureModes(for lens: CameraLens, preset: StreamPreset) -> [String] {
         var modes = ["standard"]
         if lens.depthDevice != nil { modes.append("depth") }
-        if cinematicSupported(by: lens.cinematicDevice, preset: preset) { modes.append("cinematic") }
+        if cinematicSupported(by: lens, preset: preset) { modes.append("cinematic") }
         return modes
     }
 
-    private static func cinematicSupported(by device: AVCaptureDevice?, preset: StreamPreset) -> Bool {
-        guard #available(iOS 26.0, *), let device else { return false }
-        let (width, height) = preset.dimensions
-        return device.formats.contains { format in
-            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            return dimensions.width == width && dimensions.height == height
-                && format.isCinematicVideoCaptureSupported
-                && (format.videoFrameRateRangeForCinematicVideo.map {
-                    $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
-                } ?? false)
-        }
+    private static func cinematicSupported(by lens: CameraLens, preset: StreamPreset) -> Bool {
+        guard #available(iOS 26.0, *) else { return false }
+        // Cinematic is a 30 fps capture mode even while the Standard preset is 60 fps.
+        return lens.cinematicSelection(for: preset) != nil
     }
 
     static func state(of device: AVCaptureDevice, lens: CameraLens) -> [String: Any] {
