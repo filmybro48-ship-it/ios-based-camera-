@@ -294,7 +294,12 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private func configure(lens: CameraLens, preset: StreamPreset, depth: Bool, cinematic: Bool) throws {
         // Disable Center Stage before discovering/checking front Cinematic formats.
         // The front Center Stage crop can otherwise hide the TrueDepth Cinematic formats.
-        let wasCinematic = input?.isCinematicVideoCaptureEnabled ?? false
+        let wasCinematic: Bool
+        if #available(iOS 26.0, *) {
+            wasCinematic = input?.isCinematicVideoCaptureEnabled ?? false
+        } else {
+            wasCinematic = false
+        }
         // Stop the running pipeline before changing between the Center Stage front sensor
         // and TrueDepth. This mirrors Apple's sample's clean input/format reconfiguration.
         if session.isRunning && (cinematic || wasCinematic) { session.stopRunning() }
