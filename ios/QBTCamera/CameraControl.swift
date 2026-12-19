@@ -69,6 +69,30 @@ enum CameraControl {
         }
     }
 
+    private static func supportsHardwareHEVCEncoding() -> Bool {
+        var session: VTCompressionSession?
+        let specification: [String: Any] = [
+            kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true
+        ]
+        let status = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            width: 16,
+            height: 16,
+            codecType: kCMVideoCodecType_HEVC,
+            encoderSpecification: specification as CFDictionary,
+            imageBufferAttributes: nil,
+            compressedDataAllocator: nil,
+            outputCallback: nil,
+            refcon: nil,
+            compressionSessionOut: &session
+        )
+        if status == noErr, let session {
+            VTCompressionSessionInvalidate(session)
+            return true
+        }
+        return false
+    }
+
     static func capabilities(of device: AVCaptureDevice, lens: CameraLens, preset: StreamPreset) -> [String: Any] {
         let format = device.activeFormat
         return [
@@ -87,7 +111,7 @@ enum CameraControl {
             "minZoom": finite(device.minAvailableVideoZoomFactor),
             "maxZoom": finite(maxZoom(of: device)),
             "torch": device.hasTorch,
-            "hevc": VTIsHardwareEncodeSupported(kCMVideoCodecType_HEVC),
+            "hevc": supportsHardwareHEVCEncoding(),
             "codecs": VTIsHardwareEncodeSupported(kCMVideoCodecType_HEVC) ? "h264,hevc" : "h264",
             "depthAvailable": lens.depthDevice != nil,
             "cinematicAvailable": cinematicSupported(by: lens.cinematicDevice, preset: preset),
