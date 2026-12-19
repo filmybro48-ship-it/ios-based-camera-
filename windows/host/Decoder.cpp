@@ -3,17 +3,24 @@
 #include <mfapi.h>
 #include <mferror.h>
 #include <wmcodecdsp.h>
+#include <codecapi.h>
 
-HRESULT H264Decoder::Initialize(ID3D11Device* device, bool hevc) {
+HRESULT H264Decoder::Initialize(ID3D11Device* device, bool hevc, UINT width, UINT height, UINT fps) {
+    // A codec switch must not leave the old MFT, DXGI manager, or output-type state alive.
+    Shutdown();
     RETURN_IF_FAILED(MFCreateDXGIDeviceManager(&resetToken_, &deviceManager_));
     RETURN_IF_FAILED(deviceManager_->ResetDevice(device, resetToken_));
     ComPtr<IMFMediaType> input;
     RETURN_IF_FAILED(MFCreateMediaType(&input));
     RETURN_IF_FAILED(input->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
-    RETURN_IF_FAILED(input->SetGUID(MF_MT_SUBTYPE, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264));
+    // Phone packets are Annex-B elementary streams; HEVC_ES is the matching MF subtype.
+    const GUID inputSubtype = hevc ? MFVideoFormat_HEVC_ES : MFVideoFormat_H264;
+    RETURN_IF_FAILED(input->SetGUID(MF_MT_SUBTYPE, inputSubtype));
+    RETURN_IF_FAILED(MFSetAttributeSize(input.Get(), MF_MT_FRAME_SIZE, width, height));
+    RETURN_IF_FAILED(MFSetAttributeRatio(input.Get(), MF_MT_FRAME_RATE, fps, 1));
     RETURN_IF_FAILED(input->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
 
-    MFT_REGISTER_TYPE_INFO inputInfo{MFMediaType_Video, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264};
+    MFT_REGISTER_TYPE_INFO inputInfo{MFMediaType_Video, inputSubtype};
     IMFActivate** activations = nullptr;
     UINT32 activationCount = 0;
     const HRESULT enumStatus = MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL, &inputInfo, nullptr,
@@ -24,20 +31,42 @@ HRESULT H264Decoder::Initialize(ID3D11Device* device, bool hevc) {
                  hevc ? "HEVC" : "H.264");
         return FAILED(enumStatus) ? enumStatus : MF_E_TOPO_CODEC_NOT_FOUND;
     }
-    HRESULT activateStatus = activations[0]->ActivateObject(IID_PPV_ARGS(&decoder_));
+    HRESULT activateStatus = MF_E_UNSUPPORTED_D3D_TYPE;
+    // MFTEnumEx can return a software decoder before the DXVA-capable transform.
+    // Select a transform that explicitly supports D3D11 surfaces.
+    for (UINT32 i = 0; i < activationCount; ++i) {
+        ComPtr<IMFTransform> candidate;
+        const HRESULT candidateStatus = activations[i]->ActivateObject(IID_PPV_ARGS(&candidate));
+        if (FAILED(candidateStatus)) continue;
+        ComPtr<IMFAttributes> candidateAttributes;
+        if (FAILED(candidate->GetAttributes(&candidateAttributes))) continue;
+        UINT32 d3d11Aware = FALSE;
+        candidateAttributes->GetUINT32(MF_SA_D3D11_AWARE, &d3d11Aware);
+        if (d3d11Aware) {
+            decoder_ = candidate;
+            activateStatus = S_OK;
+            break;
+        }
+    }
     for (UINT32 i = 0; i < activationCount; ++i) activations[i]->Release();
     CoTaskMemFree(activations);
-    RETURN_IF_FAILED(activateStatus);
+    if (FAILED(activateStatus)) {
+        qbt::Log("decoder: no D3D11-aware %s transform found", hevc ? "HEVC" : "H.264");
+        return activateStatus;
+    }
 
     ComPtr<IMFAttributes> attributes;
     RETURN_IF_FAILED(decoder_->GetAttributes(&attributes));
-    UINT32 d3d11Aware = FALSE;
-    attributes->GetUINT32(MF_SA_D3D11_AWARE, &d3d11Aware);
-    if (!d3d11Aware) {
-        qbt::Log("decoder: H.264 decoder is not D3D11 aware");
-        return MF_E_UNSUPPORTED_D3D_TYPE;
-    }
     attributes->SetUINT32(MF_LOW_LATENCY, TRUE); // emit each frame immediately, no reorder buffering
+    ComPtr<ICodecAPI> codecApi;
+    if (SUCCEEDED(decoder_.As(&codecApi))) {
+        VARIANT lowLatency;
+        VariantInit(&lowLatency);
+        lowLatency.vt = VT_BOOL;
+        lowLatency.boolVal = VARIANT_TRUE;
+        codecApi->SetValue(&CODECAPI_AVLowLatencyMode, &lowLatency);
+        VariantClear(&lowLatency);
+    }
     RETURN_IF_FAILED(decoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(deviceManager_.Get())));
 
     RETURN_IF_FAILED(decoder_->SetInputType(0, input.Get(), 0));
@@ -131,4 +160,17 @@ HRESULT H264Decoder::Drain(DecodedFrame& frame, bool& produced) {
 
 void H264Decoder::Flush() {
     if (decoder_) decoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+}
+
+void H264Decoder::Shutdown() {
+    if (decoder_) {
+        decoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        decoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+        decoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+    }
+    decoder_.Reset();
+    deviceManager_.Reset();
+    resetToken_ = 0;
+    outputConfigured_ = false;
+    visible_ = {};
 }
