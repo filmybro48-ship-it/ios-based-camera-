@@ -347,6 +347,12 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     private func configure(lens: CameraLens, preset: StreamPreset, depth: Bool, cinematic: Bool) throws {
+        // Apple documents 4K100/120 as Fusion Main capture on iPhone 17 Pro Max.
+        // Do not allow a remote/legacy client to route these rates to another sensor.
+        guard preset.resolution != .uhd4K || preset.fps < 100 || lens == .wide else {
+            throw CaptureError.formatUnavailable
+        }
+
         let wasCinematic: Bool
         if #available(iOS 26.0, *) {
             wasCinematic = input?.isCinematicVideoCaptureEnabled ?? false
