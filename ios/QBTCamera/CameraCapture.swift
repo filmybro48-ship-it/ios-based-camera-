@@ -207,7 +207,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             })
             device.unlockForConfiguration()
             self.frontFramingLandscape = landscape
-            self.applyRotation(0)
+            self.applyRotation(self.orientation.fixedAngle ?? 0)
         }
     }
 
