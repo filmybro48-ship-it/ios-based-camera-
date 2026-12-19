@@ -33,6 +33,8 @@ struct CameraUIState: Equatable {
     var manualFocus = true
     var cinematicAvailable = false
     var frontFramingAvailable = false
+    var captureFPS = 0.0
+    var captureDroppedFrames = 0
 
     init() {}
 
@@ -74,5 +76,7 @@ struct CameraUIState: Equatable {
         manualFocus = flag(caps, "manualFocus", true)
         cinematicAvailable = flag(caps, "cinematicAvailable", false)
         frontFramingAvailable = flag(caps, "frontFramingAvailable", false)
+        captureFPS = number(state, "captureFPS", 0)
+        captureDroppedFrames = Int(number(state, "captureDroppedFrames", 0))
     }
 }
