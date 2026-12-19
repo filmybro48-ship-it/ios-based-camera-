@@ -18,6 +18,8 @@ final class StreamEngine: ObservableObject {
     @Published private(set) var encoderCodec: VideoCodec = .h264
     @Published private(set) var encoderResolution = "—"
     @Published private(set) var encoderFPS = 0
+    @Published private(set) var captureFPS = 0.0
+    @Published private(set) var captureDroppedFrames = 0
     @Published private(set) var encoderBitrate = 0
     @Published private(set) var errorMessage: String?
     @Published private(set) var wifiAddress: String?
@@ -194,6 +196,12 @@ final class StreamEngine: ObservableObject {
                 self.encoderResolution = "\(width)×\(height)"
                 self.encoderFPS = fps
                 self.encoderBitrate = ready ? bitrate : 0
+            }
+        }
+        camera.onCaptureMetrics = { [weak self] measuredFPS, dropped in
+            Task { @MainActor in
+                self?.captureFPS = measuredFPS
+                self?.captureDroppedFrames += dropped
             }
         }
         Self.connectAudio(camera: camera, resampler: resampler, meter: audioMeter, server: server)
@@ -477,10 +485,7 @@ final class StreamEngine: ObservableObject {
 
     func toggleFrontFraming() {
         guard lens == .front, cameraState.frontFramingAvailable else { return }
-        // Cinematic uses the TrueDepth camera; native Center Stage framing uses the
-        // separate front ultra-wide sensor, so switch to Standard before applying it.
-        if captureMode == .cinematic { captureMode = .standard }
-        frontFramingLandscape.toggle()
+        perform(["cmd": "frontFraming", "landscape": !frontFramingLandscape])
     }
 
     private func applyCameraSettings() {
@@ -550,6 +555,8 @@ final class StreamEngine: ObservableObject {
             "captureMode": captureMode.rawValue,
             "resolution": preset.resolution.rawValue,
             "fps": preset.fps,
+            "captureFPS": captureFPS,
+            "captureDroppedFrames": captureDroppedFrames,
             "codec": videoCodec.rawValue,
             "orientation": orientation.rawValue,
             "frontFramingLandscape": frontFramingLandscape,
