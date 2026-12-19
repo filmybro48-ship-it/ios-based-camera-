@@ -112,8 +112,16 @@ enum CameraControl {
         // the currently active format. Keep the UI control visible in Cinematic/depth
         // modes so the user can save a framing preference for the next Standard session.
         let frontFramingAvailable: Bool
-        if lens == .front, let frontDevice = CameraLens.front.device {
-            frontFramingAvailable = CameraLens.frontFramingFormat(on: frontDevice, preset: preset) != nil
+        if lens == .front {
+            if cinematic, #available(iOS 26.0, *),
+               let selection = lens.cinematicSelection(for: preset) {
+                let ratios = selection.format.supportedDynamicAspectRatios
+                frontFramingAvailable = ratios.contains(.ratio9x16) && ratios.contains(.ratio16x9)
+            } else if !cinematic, let frontDevice = CameraLens.front.device {
+                frontFramingAvailable = CameraLens.frontFramingFormat(on: frontDevice, preset: preset) != nil
+            } else {
+                frontFramingAvailable = false
+            }
         } else {
             frontFramingAvailable = false
         }
