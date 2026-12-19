@@ -144,6 +144,55 @@ enum CameraLens: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Frame rates supported by the selected physical sensor at a given output size.
+    /// 4K100/120 are deliberately restricted to the rear Fusion Main (wide) camera;
+    /// every other sensor is exposed only when its own AVFoundation format reports it.
+    static func supportedFrameRates(on device: AVCaptureDevice, lens: CameraLens,
+                                    resolution: StreamResolution, depth: Bool = false) -> [Int] {
+        let (width, height) = resolution.dimensions
+        return StreamPreset.frameRates.filter { fps in
+            if resolution == .uhd4K, fps >= 100, lens != .wide { return false }
+
+            let preset = StreamPreset(resolution: resolution, fps: fps)
+            if !depth, lens == .front,
+               frontFramingFormat(on: device, preset: preset) != nil {
+                return true
+            }
+
+            return device.formats.contains { format in
+                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+                let pixelFormatOK = subtype == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                    || (depth && subtype == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+                let sizeOK = dimensions.width == width
+                    && (dimensions.height == height || (depth && dimensions.height == width * 3 / 4))
+                return sizeOK && pixelFormatOK
+                    && format.videoSupportedFrameRateRanges.contains {
+                        $0.minFrameRate <= Double(fps) && Double(fps) <= $0.maxFrameRate
+                    }
+                    && (!depth || !format.supportedDepthDataFormats.isEmpty)
+            }
+        }
+    }
+
+    /// Rates available for a user-selected lens and capture graph. Cinematic is
+    /// independently constrained by Apple's Cinematic-specific range (30 fps max).
+    func supportedFrameRates(for resolution: StreamResolution, depthMode: Bool = false,
+                             cinematicMode: Bool = false) -> [Int] {
+        if cinematicMode {
+            guard #available(iOS 26.0, *) else { return [] }
+            return StreamPreset.frameRates.filter { fps in
+                fps <= Self.cinematicMaximumFPS
+                    && cinematicSelection(for: StreamPreset(resolution: resolution, fps: fps)) != nil
+            }
+        }
+
+        let selectedDevice = depthMode ? depthDevice : device
+        guard let selectedDevice else { return [] }
+        return Self.supportedFrameRates(on: selectedDevice, lens: self, resolution: resolution,
+                                         depth: depthMode)
+    }
+
     /// The same camera with a depth sensor next to it: LiDAR behind the main camera,
     /// TrueDepth at the front. Other lenses have no depth.
     var depthDevice: AVCaptureDevice? {
