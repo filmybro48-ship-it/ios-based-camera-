@@ -56,9 +56,10 @@ enum CameraLens: String, CaseIterable, Identifiable {
             types = [.builtInDualWideCamera, .builtInTripleCamera, .builtInDualCamera, .builtInWideAngleCamera]
         case .front:
             position = .front
-            // Cinematic front capture uses the TrueDepth path where available; some devices
-            // expose the compatible front stream through the wide-angle device instead.
-            types = [.builtInTrueDepthCamera, .builtInWideAngleCamera]
+            // Apple's WWDC25 Cinematic capture sample specifies TrueDepth for the
+            // front camera. Never fall back to the ordinary wide-angle selfie camera:
+            // that can expose a 2D stream without the Cinematic depth pipeline.
+            types = [.builtInTrueDepthCamera]
         default:
             return nil
         }
