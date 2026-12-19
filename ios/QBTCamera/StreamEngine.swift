@@ -80,7 +80,6 @@ final class StreamEngine: ObservableObject {
         didSet {
             guard frontFramingLandscape != oldValue else { return }
             defaults.set(frontFramingLandscape, forKey: Keys.frontFramingLandscape)
-            camera.setFrontFraming(landscape: frontFramingLandscape)
             refreshState()
         }
     }
@@ -440,6 +439,10 @@ final class StreamEngine: ObservableObject {
             if let value = (command["value"] as? String).flatMap(CaptureMode.init(rawValue:)) {
                 captureMode = value
             }
+        case "frontFraming":
+            if let landscape = command["landscape"] as? Bool {
+                setFrontFraming(landscape: landscape)
+            }
         case "codec":
             if let value = (command["value"] as? String).flatMap(VideoCodec.init(rawValue:)) {
                 videoCodec = value
@@ -492,8 +495,27 @@ final class StreamEngine: ObservableObject {
     }
 
     func toggleFrontFraming() {
-        guard lens == .front, cameraState.frontFramingAvailable else { return }
-        perform(["cmd": "frontFraming", "landscape": !frontFramingLandscape])
+        setFrontFraming(landscape: !frontFramingLandscape)
+    }
+
+    /// Change framing only after AVFoundation confirms the new Center Stage crop.
+    /// The same entry point is used by the iPhone UI and the Windows host command.
+    func setFrontFraming(landscape: Bool) {
+        guard lens == .front, cameraState.frontFramingAvailable else {
+            showNotice("Front framing is unavailable for the selected camera format.")
+            return
+        }
+        if captureMode == .cinematic { captureMode = .standard }
+        camera.setFrontFraming(landscape: landscape) { [weak self] success in
+            Task { @MainActor in
+                guard let self else { return }
+                if success {
+                    self.frontFramingLandscape = landscape
+                } else {
+                    self.showNotice("iOS could not apply the requested front-camera framing.")
+                }
+            }
+        }
     }
 
     private func applyCameraSettings() {
