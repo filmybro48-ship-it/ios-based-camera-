@@ -14,6 +14,11 @@ final class StreamEngine: ObservableObject {
     @Published private(set) var roundTripMillis: Double?
     /// Bitrate the encoder targets right now (lowered automatically when the link can't keep up).
     @Published private(set) var targetBitrate = 0
+    @Published private(set) var encoderStatus = "Waiting for stream"
+    @Published private(set) var encoderCodec: VideoCodec = .h264
+    @Published private(set) var encoderResolution = "—"
+    @Published private(set) var encoderFPS = 0
+    @Published private(set) var encoderBitrate = 0
     @Published private(set) var errorMessage: String?
     @Published private(set) var wifiAddress: String?
     @Published private(set) var effectSettings = EffectSettings()
@@ -181,6 +186,16 @@ final class StreamEngine: ObservableObject {
         Self.connectPipeline(camera: camera, effects: effects, preview: preview, encoder: encoder, auxEncoder: auxEncoder,
                              server: server, preset: { [weak self] in self?.preset ?? StreamPreset(resolution: .fullHD, fps: 30) },
                              codec: { [weak self] in self?.videoCodec ?? .h264 })
+        encoder.onSessionCreated = { [weak self] ready, codec, width, height, fps, bitrate in
+            Task { @MainActor in
+                guard let self else { return }
+                self.encoderStatus = ready ? "Active" : "Unavailable"
+                self.encoderCodec = codec
+                self.encoderResolution = "\(width)×\(height)"
+                self.encoderFPS = fps
+                self.encoderBitrate = ready ? bitrate : 0
+            }
+        }
         Self.connectAudio(camera: camera, resampler: resampler, meter: audioMeter, server: server)
         server.onClientChanged = { [weak self] name in
             Task { @MainActor in
@@ -407,6 +422,10 @@ final class StreamEngine: ObservableObject {
         case "keyframe":
             encoder.requestKeyframe()
             auxEncoder.requestKeyframe()
+        case "aperture":
+            if let value = command["value"] as? NSNumber {
+                camera.setSimulatedAperture(value.doubleValue)
+            }
         case "preset":
             var updated = preset
             if let resolution = (command["resolution"] as? String).flatMap(StreamResolution.init(rawValue:)) {
@@ -448,17 +467,22 @@ final class StreamEngine: ObservableObject {
     }
 
     func toggleFrontFraming() {
-        guard lens == .front, cameraState.frontFramingAvailable, captureMode != .cinematic else { return }
+        guard lens == .front, cameraState.frontFramingAvailable else { return }
+        // Cinematic uses the TrueDepth camera; native Center Stage framing uses the
+        // separate front ultra-wide sensor, so switch to Standard before applying it.
+        if captureMode == .cinematic { captureMode = .standard }
         frontFramingLandscape.toggle()
     }
 
     private func applyCameraSettings() {
         guard started else { return }
         errorMessage = nil
-        targetBitrate = preset.bitrate
+        let selectedBitrate = preset.bitrate(for: videoCodec)
+        targetBitrate = selectedBitrate
+        encoderStatus = "Reconfiguring"
         secondsWithoutDrops = 0
-        encoder.configure(fps: preset.fps, bitrate: preset.bitrate, codec: videoCodec)
-        auxEncoder.configure(fps: preset.fps, bitrate: 3_000_000, codec: videoCodec)
+        encoder.configure(fps: preset.fps, bitrate: selectedBitrate, codec: videoCodec)
+        auxEncoder.configure(fps: preset.fps, bitrate: selectedBitrate * 3 / 10, codec: videoCodec)
         server.setFrameRate(preset.fps)
         camera.start(lens: lens, preset: preset, orientation: orientation,
                      depth: captureMode == .depth, cinematic: captureMode == .cinematic,
@@ -525,16 +549,25 @@ final class StreamEngine: ObservableObject {
         extras.merge(Self.dictionary(of: effects.current)) { _, effect in effect }
         camera.readDevice { [weak self] device, lens in
             var state = CameraControl.state(of: device, lens: lens)
-            let ui = CameraUIState(state: state, caps: CameraControl.capabilities(of: device, lens: lens, preset: currentPreset))
-            Task { @MainActor in
-                if self?.cameraState != ui { self?.cameraState = ui }
-            }
-            guard connected else { return }
-            state.merge(extras) { _, extra in extra }
-            state["effectsMs"] = effects.current.isActive ? effects.lastProcessingMillis : 0
-            state["visionMs"] = effects.current.isActive ? effects.lastVisionMillis : 0
-            if let json = CameraControl.encode(state) {
-                server.sendMessage(json)
+            var caps = CameraControl.capabilities(of: device, lens: lens, preset: currentPreset)
+            camera.readCinematicAperture { aperture, apertureMin, apertureMax, cinematicEnabled in
+                state["simulatedAperture"] = aperture
+                state["cinematicActive"] = cinematicEnabled
+                if cinematicEnabled {
+                    caps["minSimulatedAperture"] = apertureMin
+                    caps["maxSimulatedAperture"] = apertureMax
+                }
+                let ui = CameraUIState(state: state, caps: caps)
+                Task { @MainActor in
+                    if self?.cameraState != ui { self?.cameraState = ui }
+                }
+                guard connected else { return }
+                state.merge(extras) { _, extra in extra }
+                state["effectsMs"] = effects.current.isActive ? effects.lastProcessingMillis : 0
+                state["visionMs"] = effects.current.isActive ? effects.lastVisionMillis : 0
+                if let json = CameraControl.encode(state) {
+                    server.sendMessage(json)
+                }
             }
         }
     }
@@ -552,18 +585,19 @@ final class StreamEngine: ObservableObject {
 
     /// Back off fast when the link drops frames, recover slowly when it keeps up.
     private func adaptBitrate(droppedFrames: Int) {
-        let floor = preset.bitrate * 3 / 10
+        let maximum = preset.bitrate(for: videoCodec)
+        let floor = maximum * 3 / 10
         if droppedFrames > 0 {
             secondsWithoutDrops = 0
             let lowered = max(floor, targetBitrate * 3 / 4)
             guard lowered != targetBitrate else { return }
             targetBitrate = lowered
             encoder.setBitrate(lowered)
-        } else if targetBitrate < preset.bitrate {
+        } else if targetBitrate < maximum {
             secondsWithoutDrops += 1
             guard secondsWithoutDrops >= 3 else { return }
             secondsWithoutDrops = 0
-            targetBitrate = min(preset.bitrate, targetBitrate * 11 / 10)
+            targetBitrate = min(maximum, targetBitrate * 11 / 10)
             encoder.setBitrate(targetBitrate)
         }
     }
