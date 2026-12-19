@@ -178,7 +178,14 @@ final class StreamEngine: ObservableObject {
             Task { @MainActor in self?.handleCommand(data) }
         }
         camera.onError = { [weak self] error in
-            Task { @MainActor in self?.errorMessage = error.localizedDescription }
+            Task { @MainActor in
+                guard let self else { return }
+                self.errorMessage = error.localizedDescription
+                if self.captureMode == .cinematic {
+                    self.captureMode = .standard
+                    self.showNotice("Cinematic isn't supported at this resolution, frame rate or lens. Standard mode restored.")
+                }
+            }
         }
     }
 
