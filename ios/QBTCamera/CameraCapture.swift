@@ -248,6 +248,11 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private func applyDynamicFrontFraming(device: AVCaptureDevice, landscape: Bool,
                                           completion: ((Bool) -> Void)?) {
         let ratio: AVCaptureDevice.AspectRatio = landscape ? .ratio16x9 : .ratio9x16
+        if device.dynamicAspectRatio == ratio {
+            frontFramingLandscape = landscape
+            completion?(true)
+            return
+        }
         do {
             try device.lockForConfiguration()
         } catch {
