@@ -38,9 +38,8 @@ final class StreamEngine: ObservableObject {
         didSet {
             guard lens != oldValue else { return }
             defaults.set(lens.rawValue, forKey: Keys.lens)
-            let rates = lens.supportedFrameRates(for: preset.resolution,
-                                                 depthMode: captureMode == .depth,
-                                                 cinematicMode: captureMode == .cinematic)
+            let rates = availableFrameRates(for: lens, resolution: preset.resolution,
+                                             mode: captureMode)
             if !rates.isEmpty, !rates.contains(preset.fps) {
                 var compatible = preset
                 compatible.fps = Self.closestFrameRate(to: preset.fps, from: rates)
@@ -68,9 +67,8 @@ final class StreamEngine: ObservableObject {
                 return
             }
 
-            let rates = lens.supportedFrameRates(for: preset.resolution,
-                                                 depthMode: captureMode == .depth,
-                                                 cinematicMode: captureMode == .cinematic)
+            let rates = availableFrameRates(for: lens, resolution: preset.resolution,
+                                             mode: captureMode)
             if !rates.isEmpty, !rates.contains(preset.fps) {
                 var compatible = preset
                 compatible.fps = Self.closestFrameRate(to: preset.fps, from: rates)
@@ -129,6 +127,25 @@ final class StreamEngine: ObservableObject {
             refreshState()
         }
     }
+    /// High-rate capture is opt-in on every launch. 120 fps is exposed only when
+    /// the selected sensor reports a compatible format and the active capture graph supports it.
+    @Published var highFrameRateEnabled = false {
+        didSet {
+            guard highFrameRateEnabled != oldValue else { return }
+            defaults.set(highFrameRateEnabled, forKey: Keys.highFrameRateEnabled)
+            if !highFrameRateEnabled, preset.fps > 60 {
+                var safePreset = preset
+                safePreset.fps = 30
+                preset = safePreset
+                showNotice("High frame rate turned off. Returned to 30 fps.")
+            } else {
+                applyCameraSettings()
+                refreshState()
+                showNotice(highFrameRateEnabled ? "120 fps modes enabled where supported." : "High frame rate disabled.")
+            }
+        }
+    }
+
     /// Send the iPhone microphone to the PC.
     @Published var audioEnabled: Bool {
         didSet {
@@ -166,6 +183,7 @@ final class StreamEngine: ObservableObject {
         static let lens = "lens"
         static let resolution = "resolution"
         static let fps = "fps"
+        static let highFrameRateEnabled = "highFrameRateEnabled"
         static let orientation = "orientation"
         static let frontFramingLandscape = "frontFramingLandscape"
         static let codec = "videoCodec"
@@ -211,30 +229,27 @@ final class StreamEngine: ObservableObject {
     }
 
     init() {
-        // Restore the last used settings.
+        // Always boot into a known-safe camera graph. Older builds could persist a
+        // 100/120 fps preset that prevents this build from opening on an unsupported
+        // sensor/format. High frame rate must be explicitly enabled after launch.
         let defaults = UserDefaults.standard
-        let savedLens = defaults.string(forKey: Keys.lens).flatMap(CameraLens.init(rawValue:))
-        let initialLens = savedLens.flatMap { CameraLens.available.contains($0) ? $0 : nil } ?? .wide
-        let initialResolution = defaults.string(forKey: Keys.resolution)
-            .flatMap(StreamResolution.init(rawValue:)) ?? .fullHD
-        let savedCaptureMode = defaults.string(forKey: Keys.captureMode).flatMap(CaptureMode.init(rawValue:))
-        let initialCaptureMode = savedCaptureMode ?? (defaults.bool(forKey: Keys.cinematic) ? .cinematic : .standard)
-        let savedFPS = defaults.integer(forKey: Keys.fps)
-        let requestedFPS = StreamPreset.frameRates.contains(savedFPS) ? savedFPS : 30
-        let initialRates = initialLens.supportedFrameRates(
-            for: initialResolution,
-            depthMode: initialCaptureMode == .depth,
-            cinematicMode: initialCaptureMode == .cinematic)
-        let initialFPS = initialRates.contains(requestedFPS)
-            ? requestedFPS
-            : (initialRates.last(where: { $0 <= requestedFPS }) ?? initialRates.first
-               ?? (initialCaptureMode == .cinematic ? min(requestedFPS, CameraLens.cinematicMaximumFPS) : requestedFPS))
+        let initialLens: CameraLens = .wide
+        let initialResolution: StreamResolution = .fullHD
+        let initialCaptureMode: CaptureMode = .standard
+        let initialFPS = 30
+
+        defaults.set(initialLens.rawValue, forKey: Keys.lens)
+        defaults.set(initialResolution.rawValue, forKey: Keys.resolution)
+        defaults.set(initialFPS, forKey: Keys.fps)
+        defaults.set(initialCaptureMode.rawValue, forKey: Keys.captureMode)
+        defaults.set(false, forKey: Keys.highFrameRateEnabled)
 
         lens = initialLens
         preset = StreamPreset(resolution: initialResolution, fps: initialFPS)
-        orientation = defaults.string(forKey: Keys.orientation).flatMap(VideoOrientation.init(rawValue:)) ?? .auto
+        orientation = .auto
         frontFramingLandscape = defaults.bool(forKey: Keys.frontFramingLandscape)
-        videoCodec = defaults.string(forKey: Keys.codec).flatMap(VideoCodec.init(rawValue:)) ?? .h264
+        videoCodec = .h264
+        highFrameRateEnabled = false
         captureMode = initialCaptureMode
         audioEnabled = defaults.object(forKey: Keys.audio) as? Bool ?? true
         prompterText = defaults.string(forKey: Keys.prompterText)
@@ -288,7 +303,15 @@ final class StreamEngine: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.errorMessage = error.localizedDescription
-                if self.captureMode == .cinematic {
+                if self.preset.fps > 60 {
+                    // A device/input can reject a high-rate configuration on real hardware.
+                    // Never retry the same setting on the next launch or leave the UI stuck.
+                    self.highFrameRateEnabled = false
+                    var safePreset = self.preset
+                    safePreset.fps = 30
+                    self.preset = safePreset
+                    self.showNotice("\(error.localizedDescription). High-rate capture was disabled; returned to 30 fps.")
+                } else if self.captureMode == .cinematic {
                     if self.preset.fps > 30 {
                         // Apple's Cinematic-specific format range is narrower than normal video.
                         // Retry at 30 fps before giving up on the selected Cinematic camera.
@@ -398,6 +421,11 @@ final class StreamEngine: ObservableObject {
                                                  depth: Bool = false, cinematic: Bool = false) -> [String: Any] {
         var caps = CameraControl.capabilities(of: device, lens: lens, preset: preset,
                                               depth: depth, cinematic: cinematic)
+        let highRateEnabled = UserDefaults.standard.bool(forKey: "highFrameRateEnabled")
+        let rates = lens.supportedFrameRates(for: preset.resolution,
+                                             depthMode: depth, cinematicMode: cinematic)
+        caps["frameRates"] = rates.filter { highRateEnabled || $0 <= 60 }.map(String.init).joined(separator: ",")
+        caps["highFrameRateEnabled"] = highRateEnabled
         caps["filters"] = ColorFilter.allCases.map(\.rawValue).joined(separator: ",")
         caps["microphone"] = AVCaptureDevice.default(for: .audio) != nil
         caps["teleTitle"] = CameraLens.telephoto.title
@@ -520,6 +548,8 @@ final class StreamEngine: ObservableObject {
             if let value = (command["value"] as? String).flatMap(CaptureMode.init(rawValue:)) {
                 captureMode = value
             }
+        case "highFrameRate":
+            if let enabled = command["enabled"] as? Bool { highFrameRateEnabled = enabled }
         case "frontFraming":
             if let landscape = command["landscape"] as? Bool {
                 setFrontFraming(landscape: landscape)
@@ -587,9 +617,9 @@ final class StreamEngine: ObservableObject {
             showNotice("Front framing is unavailable at this resolution and frame rate.")
             return
         }
-        if captureMode != .standard {
+        if captureMode == .depth {
             frontFramingLandscape = landscape
-            showNotice("Framing preference saved. It will apply in Standard mode.")
+            showNotice("Framing preference saved. It will apply when you leave Depth mode.")
             return
         }
         camera.setFrontFraming(landscape: landscape) { [weak self] success in
@@ -602,6 +632,14 @@ final class StreamEngine: ObservableObject {
                 }
             }
         }
+    }
+
+    private func availableFrameRates(for lens: CameraLens, resolution: StreamResolution,
+                                     mode: CaptureMode) -> [Int] {
+        lens.supportedFrameRates(for: resolution,
+                                 depthMode: mode == .depth,
+                                 cinematicMode: mode == .cinematic)
+            .filter { highFrameRateEnabled || $0 <= 60 }
     }
 
     private static func closestFrameRate(to requested: Int, from supported: [Int]) -> Int {
@@ -692,6 +730,7 @@ final class StreamEngine: ObservableObject {
             "captureMode": captureMode.rawValue,
             "resolution": preset.resolution.rawValue,
             "fps": preset.fps,
+            "highFrameRateEnabled": highFrameRateEnabled,
             "captureFPS": captureFPS,
             "captureDroppedFrames": captureDroppedFrames,
             "encodedFPS": encodedFPS,
