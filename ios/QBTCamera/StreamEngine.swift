@@ -592,12 +592,14 @@ final class StreamEngine: ObservableObject {
             let lowered = max(floor, targetBitrate * 3 / 4)
             guard lowered != targetBitrate else { return }
             targetBitrate = lowered
+            encoderBitrate = lowered
             encoder.setBitrate(lowered)
         } else if targetBitrate < maximum {
             secondsWithoutDrops += 1
             guard secondsWithoutDrops >= 3 else { return }
             secondsWithoutDrops = 0
             targetBitrate = min(maximum, targetBitrate * 11 / 10)
+            encoderBitrate = targetBitrate
             encoder.setBitrate(targetBitrate)
         }
     }
