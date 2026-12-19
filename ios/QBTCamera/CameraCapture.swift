@@ -4,14 +4,14 @@ enum CaptureError: LocalizedError {
     case cameraUnavailable
     case cannotAddInput
     case cannotAddOutput
-    case cinematicUnavailable
+    case cinematicUnavailable(String)
     case formatUnavailable
 
     var errorDescription: String? {
         switch self {
         case .cameraUnavailable: "Camera unavailable."
         case .cannotAddInput, .cannotAddOutput: "Couldn't set up the camera."
-        case .cinematicUnavailable: "Native Cinematic capture isn't supported by this camera or format."
+        case .cinematicUnavailable(let reason): "Cinematic unavailable: \(reason)"
         case .formatUnavailable: "This camera doesn't support the selected resolution and frame rate."
         }
     }
@@ -294,6 +294,10 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private func configure(lens: CameraLens, preset: StreamPreset, depth: Bool, cinematic: Bool) throws {
         // Disable Center Stage before discovering/checking front Cinematic formats.
         // The front Center Stage crop can otherwise hide the TrueDepth Cinematic formats.
+        let wasCinematic = input?.isCinematicVideoCaptureEnabled ?? false
+        // Stop the running pipeline before changing between the Center Stage front sensor
+        // and TrueDepth. This mirrors Apple's sample's clean input/format reconfiguration.
+        if session.isRunning && (cinematic || wasCinematic) { session.stopRunning() }
         setFrontCenterStageForCinematic(cinematic && lens == .front)
         // Depth devices only have depth in some formats (often not 4K): fall back to the plain lens.
         if !cinematic, depth, let depthDevice = lens.depthDevice, depthDevice.formats.contains(where: { Self.matches($0, preset, depth: true) }) {
@@ -301,10 +305,20 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         } else {
             let selectedDevice: AVCaptureDevice?
             if cinematic {
-                guard #available(iOS 26.0, *),
-                      let cinematicDevice = lens.cinematicDevice,
-                      Self.supportsCinematic(cinematicDevice, preset: preset) else {
-                    throw CaptureError.cinematicUnavailable
+                guard #available(iOS 26.0, *) else {
+                    throw CaptureError.cinematicUnavailable("requires iOS 26 or later")
+                }
+                guard let cinematicDevice = lens.cinematicDevice else {
+                    let expected = lens == .front ? "builtInTrueDepthCamera" : "a supported rear dual-camera device"
+                    throw CaptureError.cinematicUnavailable("could not discover \(expected)")
+                }
+                guard Self.supportsCinematic(cinematicDevice, preset: preset) else {
+                    let supported = cinematicDevice.formats.filter { $0.isCinematicVideoCaptureSupported }.map { format -> String in
+                        let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                        let rate = format.videoFrameRateRangeForCinematicVideo
+                        return "\(d.width)x\(d.height) @ \(rate?.minFrameRate ?? 0)-\(rate?.maxFrameRate ?? 0) fps"
+                    }.joined(separator: ", ")
+                    throw CaptureError.cinematicUnavailable("\(cinematicDevice.deviceType.rawValue), requested \(preset.resolution.title) @ \(preset.fps) fps; supported: \(supported.isEmpty ? "no Cinematic formats" : supported)")
                 }
                 selectedDevice = cinematicDevice
             } else {
@@ -353,20 +367,30 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
         try applyFormat(preset, to: device, depth: depth, cinematic: cinematic)
         if cinematic {
-            guard #available(iOS 26.0, *), let input else { throw CaptureError.cinematicUnavailable }
-            // Apple requires the exact metadata set when Cinematic is enabled. Assign it first:
-            // a mismatch can raise NSInvalidArgumentException and terminate the camera app.
-            guard !session.outputs.contains(depthOutput), input.isCinematicVideoCaptureSupported,
-                  device.activeFormat.isCinematicVideoCaptureSupported else { throw CaptureError.cinematicUnavailable }
+            guard #available(iOS 26.0, *), let input else {
+                throw CaptureError.cinematicUnavailable("input unavailable after selecting the camera")
+            }
+            // Apple's API supplies the exact metadata types required by the active
+            // Cinematic configuration. Assign that set verbatim before enabling.
+            guard !session.outputs.contains(depthOutput) else {
+                throw CaptureError.cinematicUnavailable("depth output cannot coexist with Cinematic")
+            }
             let requiredTypes = metadataOutput.requiredMetadataObjectTypesForCinematicVideoCapture
-            guard !requiredTypes.isEmpty,
-                  Set(requiredTypes).isSubset(of: Set(metadataOutput.availableMetadataObjectTypes)) else {
-                throw CaptureError.cinematicUnavailable
+            guard !requiredTypes.isEmpty else {
+                throw CaptureError.cinematicUnavailable("AVFoundation returned no required Cinematic metadata types")
             }
             metadataOutput.metadataObjectTypes = requiredTypes
+            print("QBT Cinematic: device=\(device.deviceType.rawValue), format=\(CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription).width)x\(CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription).height), formatSupported=\(device.activeFormat.isCinematicVideoCaptureSupported), inputSupported=\(input.isCinematicVideoCaptureSupported), metadata=\(requiredTypes)")
+            guard input.isCinematicVideoCaptureSupported,
+                  device.activeFormat.isCinematicVideoCaptureSupported else {
+                throw CaptureError.cinematicUnavailable("selected TrueDepth/rear format or session configuration reports Cinematic unsupported")
+            }
             input.isCinematicVideoCaptureEnabled = true
-            guard input.isCinematicVideoCaptureEnabled else { throw CaptureError.cinematicUnavailable }
+            guard input.isCinematicVideoCaptureEnabled else {
+                throw CaptureError.cinematicUnavailable("AVCaptureDeviceInput refused Cinematic enablement")
+            }
             input.simulatedAperture = device.activeFormat.defaultSimulatedAperture
+            print("QBT Cinematic enabled: \(device.deviceType.rawValue), aperture=\(input.simulatedAperture)")
         } else if session.outputs.contains(metadataOutput) {
             metadataOutput.metadataObjectTypes = metadataOutput.availableMetadataObjectTypes.contains(.face) ? [.face] : []
         }
@@ -499,7 +523,21 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                     < (CMVideoFormatDescriptionGetDimensions($1.formatDescription).height == height ? 0 : 1)
             }
         }
-        guard let format = ordered.first(where: { $0.supports(fps: preset.fps) }) else {
+        // Cinematic formats expose a dedicated frame-rate range. Do not reject a
+        // valid Cinematic format using the ordinary videoSupportedFrameRateRanges.
+        let supportsRequestedFPS: (AVCaptureDevice.Format) -> Bool = { format in
+            if cinematic {
+                if #available(iOS 26.0, *), let range = format.videoFrameRateRangeForCinematicVideo {
+                    return range.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= range.maxFrameRate
+                }
+                return false
+            }
+            return format.supports(fps: preset.fps)
+        }
+        guard let format = ordered.first(where: supportsRequestedFPS) else {
+            if cinematic {
+                throw CaptureError.cinematicUnavailable("no selected format supports \(preset.fps) fps in its Cinematic frame-rate range")
+            }
             throw CaptureError.formatUnavailable
         }
         let fps = preset.fps
@@ -507,7 +545,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         device.activeFormat = format
-        if format.supports(fps: fps) {
+        if supportsRequestedFPS(format) {
             // Fixed frame rate: auto exposure must not stretch frames in low light.
             let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
             device.activeVideoMinFrameDuration = duration
