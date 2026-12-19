@@ -665,6 +665,8 @@ final class StreamEngine: ObservableObject {
         let effects = effects
         let connected = clientName != nil
         let capabilitySnapshot = cachedCameraCapabilities
+        let currentDepthMode = captureMode == .depth
+        let currentCinematicMode = captureMode == .cinematic
         var extras: [String: Any] = [
             "audioEnabled": audioEnabled && !microphoneDenied,
             "microphoneDenied": microphoneDenied,
@@ -694,7 +696,7 @@ final class StreamEngine: ObservableObject {
             if caps.isEmpty {
                 caps = Self.capabilities(of: device, lens: lens,
                                          preset: StreamPreset(resolution: .fullHD, fps: 30),
-                                         depth: captureMode == .depth, cinematic: captureMode == .cinematic)
+                                         depth: currentDepthMode, cinematic: currentCinematicMode)
                 Task { @MainActor in self?.cachedCameraCapabilities = caps }
             }
             self?.camera.readCinematicAperture { aperture, apertureMin, apertureMax, cinematicEnabled in
