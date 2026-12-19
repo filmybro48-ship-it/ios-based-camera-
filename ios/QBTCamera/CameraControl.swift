@@ -95,7 +95,8 @@ enum CameraControl {
         return false
     }
 
-    static func capabilities(of device: AVCaptureDevice, lens: CameraLens, preset: StreamPreset) -> [String: Any] {
+    static func capabilities(of device: AVCaptureDevice, lens: CameraLens, preset: StreamPreset,
+                             depth: Bool = false, cinematic: Bool = false) -> [String: Any] {
         let format = device.activeFormat
         let hevcAvailable = hardwareHEVCAvailable
         let apertureMin: Double
@@ -116,6 +117,8 @@ enum CameraControl {
         } else {
             frontFramingAvailable = false
         }
+        let supportedFPS = lens.supportedFrameRates(for: preset.resolution,
+                                                    depthMode: depth, cinematicMode: cinematic)
         return [
             "evt": "caps",
             "lenses": CameraLens.available.map(\.rawValue).joined(separator: ","),
@@ -135,6 +138,7 @@ enum CameraControl {
             "hevc": hevcAvailable,
             "codecs": hevcAvailable ? "h264,hevc" : "h264",
             "fps": preset.fps,
+            "frameRates": supportedFPS.map { String($0) }.joined(separator: ","),
             "frontFramingAvailable": frontFramingAvailable,
             "minSimulatedAperture": apertureMin,
             "maxSimulatedAperture": apertureMax,
