@@ -51,6 +51,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var orientation = VideoOrientation.auto
     private var frontFramingLandscape = false
     private var cinematicActive = false
+    private var previousCenterStageEnabled: Bool?
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var rotationObservation: NSKeyValueObservation?
     private var pressureObservation: NSKeyValueObservation?
@@ -151,6 +152,34 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         sessionQueue.async { [self] in
             guard let device = input?.device else { return }
             body(device, lens)
+        }
+    }
+
+    /// Set the native Cinematic simulated aperture (not a physical iris).
+    func setSimulatedAperture(_ value: Double) {
+        sessionQueue.async { [self] in
+            guard #available(iOS 26.0, *), let activeInput = input,
+                  activeInput.isCinematicVideoCaptureEnabled else { return }
+            let format = activeInput.device.activeFormat
+            guard format.minSimulatedAperture > 0,
+                  format.maxSimulatedAperture >= format.minSimulatedAperture else { return }
+            activeInput.simulatedAperture = Float(value).clamped(format.minSimulatedAperture,
+                                                                  format.maxSimulatedAperture)
+        }
+    }
+
+    /// Read the real aperture value and range from the active Cinematic input.
+    func readCinematicAperture(_ body: @escaping (Double, Double, Double, Bool) -> Void) {
+        sessionQueue.async { [self] in
+            guard #available(iOS 26.0, *), let activeInput = input else {
+                body(2, 2, 16, false)
+                return
+            }
+            let format = activeInput.device.activeFormat
+            body(Double(activeInput.simulatedAperture),
+                 Double(format.minSimulatedAperture),
+                 Double(format.maxSimulatedAperture),
+                 activeInput.isCinematicVideoCaptureEnabled)
         }
     }
 
@@ -265,6 +294,22 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private func configure(lens: CameraLens, device: AVCaptureDevice, preset: StreamPreset, depth: Bool, cinematic: Bool) throws {
         self.lens = lens
         self.cinematicActive = cinematic
+        // Center Stage auto-framing can hide the front TrueDepth Cinematic formats.
+        // Mirror the working Cloude Camera setup, and restore the user's prior state
+        // when leaving front Cinematic mode.
+        if #available(iOS 26.0, *), lens == .front {
+            if cinematic {
+                if previousCenterStageEnabled == nil {
+                    previousCenterStageEnabled = AVCaptureDevice.isCenterStageEnabled
+                }
+                AVCaptureDevice.centerStageControlMode = .cooperative
+                AVCaptureDevice.isCenterStageEnabled = false
+            } else if let previousCenterStageEnabled {
+                AVCaptureDevice.centerStageControlMode = .cooperative
+                AVCaptureDevice.isCenterStageEnabled = previousCenterStageEnabled
+                self.previousCenterStageEnabled = nil
+            }
+        }
         session.beginConfiguration()
         defer { session.commitConfiguration() }
 
@@ -364,9 +409,9 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
             return dimensions.width == width && dimensions.height == height
                 && format.isCinematicVideoCaptureSupported
-                && format.videoSupportedFrameRateRanges.contains {
+                && (format.videoFrameRateRangeForCinematicVideo.map {
                     $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
-                }
+                } ?? false)
         }
     }
 
@@ -391,9 +436,9 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
                 let (width, height) = preset.dimensions
                 return dimensions.width == width && dimensions.height == height
-                    && format.videoSupportedFrameRateRanges.contains {
+                    && (format.videoFrameRateRangeForCinematicVideo.map {
                         $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
-                    }
+                    } ?? false)
             }
             if dynamicFront {
                 guard #available(iOS 26.0, *) else { return false }
@@ -479,7 +524,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         // Native front dynamic framing already sets the buffer orientation. A 90-degree
         // connection rotation would undo the Center Stage portrait/landscape crop.
         let effectiveAngle: CGFloat
-        if #available(iOS 26.0, *), lens == .front, let device = input?.device,
+        if #available(iOS 26.0, *), lens == .front, orientation == .auto,
+           let device = input?.device,
            device.activeFormat.supportedDynamicAspectRatios.contains(.ratio9x16),
            device.activeFormat.supportedDynamicAspectRatios.contains(.ratio16x9) {
             effectiveAngle = 0
