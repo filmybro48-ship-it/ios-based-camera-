@@ -265,6 +265,18 @@ final class StreamEngine: ObservableObject {
                         self.captureMode = .standard
                         self.showNotice("\(error.localizedDescription). Standard mode restored.")
                     }
+                } else if self.captureMode == .standard {
+                    // A failed Cinematic → Standard attempt may have failed during
+                    // preflight, leaving the prior Cinematic input active. Keep the UI
+                    // selection in sync with the graph AVFoundation actually retained.
+                    self.camera.readCinematicAperture { _, _, _, cinematicStillActive in
+                        guard cinematicStillActive else { return }
+                        Task { @MainActor in
+                            guard let self, self.captureMode == .standard else { return }
+                            self.captureMode = .cinematic
+                            self.showNotice("Standard mode could not be selected. The previous Cinematic session remains active.")
+                        }
+                    }
                 }
             }
         }
