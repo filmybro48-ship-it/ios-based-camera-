@@ -97,11 +97,19 @@ enum CameraControl {
         let format = device.activeFormat
         let hevcAvailable = supportsHardwareHEVCEncoding()
         let frontFramingAvailable: Bool
-        if #available(iOS 26.0, *) {
-            frontFramingAvailable = lens == .front && device.position == .front
-                && device.deviceType == .builtInUltraWideCamera
-                && format.supportedDynamicAspectRatios.contains(.ratio9x16)
-                && format.supportedDynamicAspectRatios.contains(.ratio16x9)
+        if #available(iOS 26.0, *), lens == .front,
+           let centerStage = AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .front) {
+            // Query the Center Stage camera independently of the currently selected input.
+            // This keeps the framing control visible even while front Cinematic uses TrueDepth.
+            frontFramingAvailable = centerStage.formats.contains { candidate in
+                let dimensions = CMVideoFormatDescriptionGetDimensions(candidate.formatDescription)
+                return dimensions.width == dimensions.height
+                    && candidate.supportedDynamicAspectRatios.contains(.ratio9x16)
+                    && candidate.supportedDynamicAspectRatios.contains(.ratio16x9)
+                    && candidate.videoSupportedFrameRateRanges.contains {
+                        $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
+                    }
+            }
         } else { frontFramingAvailable = false }
         return [
             "evt": "caps",
@@ -123,6 +131,8 @@ enum CameraControl {
             "codecs": hevcAvailable ? "h264,hevc" : "h264",
             "fps": preset.fps,
             "frontFramingAvailable": frontFramingAvailable,
+            "minSimulatedAperture": #available(iOS 26.0, *) ? finite(format.minSimulatedAperture) : 2,
+            "maxSimulatedAperture": #available(iOS 26.0, *) ? finite(format.maxSimulatedAperture) : 16,
             "depthAvailable": lens.depthDevice != nil,
             "cinematicAvailable": cinematicSupported(by: lens.cinematicDevice, preset: preset),
             "captureModes": captureModes(for: lens, preset: preset).joined(separator: ","),
@@ -143,9 +153,9 @@ enum CameraControl {
             let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
             return dimensions.width == width && dimensions.height == height
                 && format.isCinematicVideoCaptureSupported
-                && format.videoSupportedFrameRateRanges.contains {
+                && (format.videoFrameRateRangeForCinematicVideo.map {
                     $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
-                }
+                } ?? false)
         }
     }
 
