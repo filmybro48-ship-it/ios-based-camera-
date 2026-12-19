@@ -493,7 +493,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             && (!depth || !format.supportedDepthDataFormats.isEmpty)
     }
 
-    private func applyFormat(_ preset: StreamPreset, to device: AVCaptureDevice, depth: Bool, cinematic: Bool,\n                             cinematicFormat: AVCaptureDevice.Format? = nil) throws {
+    private func applyFormat(_ preset: StreamPreset, to device: AVCaptureDevice, depth: Bool, cinematic: Bool,
+                             cinematicFormat: AVCaptureDevice.Format? = nil) throws {
         let dynamicFront: Bool
         if #available(iOS 26.0, *) {
             dynamicFront = !cinematic && !depth && lens == .front && device.position == .front
