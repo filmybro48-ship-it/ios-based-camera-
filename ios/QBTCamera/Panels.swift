@@ -308,8 +308,14 @@ struct StreamPanel: View {
                     }
                 }
                 Spacer(minLength: 0)
-                ForEach(StreamPreset.frameRates, id: \.self) { fps in
-                    GlassChip(title: "\(fps) fps", active: engine.preset.fps == fps) { engine.preset.fps = fps }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(engine.cameraState.supportedFrameRates, id: \.self) { fps in
+                        GlassChip(title: "\(fps) fps", active: engine.preset.fps == fps) {
+                            engine.preset.fps = fps
+                        }
+                    }
                 }
             }
 
