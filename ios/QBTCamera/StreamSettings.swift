@@ -31,7 +31,7 @@ struct StreamPreset: Equatable {
 
     /// Discrete rates the app can negotiate. Each camera/resolution only advertises
     /// rates present in that device format's AVFrameRateRange.
-    static let frameRates = [24, 25, 30, 50, 60, 100, 120]
+    static let frameRates = [24, 25, 30, 50, 60, 120]
     static let defaultFrameRates = [30, 60]
 
     var dimensions: (width: Int32, height: Int32) { resolution.dimensions }
