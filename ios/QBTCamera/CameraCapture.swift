@@ -34,9 +34,19 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     var onDepth: ((AVDepthData?) -> Void)?
     /// Hardware ISP face rectangles (normalized 0…1, bottom-left origin) on the video queue, or nil if ISP face detection is inactive.
     var onFaces: (([CGRect]?) -> Void)?
+    /// Measured sensor-output rate and AVFoundation dropped-frame count, independent of encoder/PC FPS.
+    var onCaptureMetrics: ((Double, Int) -> Void)?
+
 
     private let sessionQueue = DispatchQueue(label: "qbt.camera.session")
     private let videoQueue = DispatchQueue(label: "qbt.camera.video", qos: .userInteractive)
+    /// Capture callbacks only retain and enqueue buffers. Vision/Core Image/encoding never run on AVFoundation's callback queue.
+    private let frameProcessingQueue = DispatchQueue(label: "qbt.camera.processing", qos: .userInteractive)
+    private let framePipelineLock = NSLock()
+    private var processingFramesInFlight = 0
+    private var metricWindowStart = CACurrentMediaTime()
+    private var metricFrames = 0
+    private var metricDroppedFrames = 0
     private let output = AVCaptureVideoDataOutput()
     private let metadataOutput = AVCaptureMetadataOutput()
     private var videoSize = CGSize.zero
@@ -198,18 +208,36 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// Apply the Center Stage front sensor's native aspect-ratio crop without rotating the phone.
     func setFrontFraming(landscape: Bool) {
         sessionQueue.async { [self] in
-            guard lens == .front, let device = input?.device,
-                  device.position == .front, device.deviceType == .builtInUltraWideCamera else { return }
-            guard #available(iOS 26.0, *) else { return }
+            guard #available(iOS 26.0, *), lens == .front,
+                  let device = input?.device,
+                  device.position == .front,
+                  device.deviceType == .builtInUltraWideCamera,
+                  device.activeFormat.supportedDynamicAspectRatios.contains(.ratio9x16),
+                  device.activeFormat.supportedDynamicAspectRatios.contains(.ratio16x9) else {
+                onError?(CaptureError.formatUnavailable)
+                return
+            }
             let ratio: AVCaptureDevice.AspectRatio = landscape ? .ratio16x9 : .ratio9x16
-            guard device.activeFormat.supportedDynamicAspectRatios.contains(ratio),
-                  (try? device.lockForConfiguration()) != nil else { return }
-            device.setDynamicAspectRatio(ratio, completionHandler: { [weak self] _, error in
-                if let error { self?.onError?(error) }
-            })
-            device.unlockForConfiguration()
-            self.frontFramingLandscape = landscape
-            self.applyRotation(self.orientation.fixedAngle ?? 0)
+            do {
+                try device.lockForConfiguration()
+            } catch {
+                onError?(error)
+                return
+            }
+            // Keep the configuration lock until AVFoundation confirms the first buffer
+            // using the new crop. Unlocking immediately can race the next camera command.
+            device.setDynamicAspectRatio(ratio) { [weak self] _, error in
+                device.unlockForConfiguration()
+                guard let self else { return }
+                self.sessionQueue.async {
+                    if let error {
+                        self.onError?(error)
+                        return
+                    }
+                    self.frontFramingLandscape = landscape
+                    self.applyRotation(self.orientation.fixedAngle ?? 0)
+                }
+            }
         }
     }
 
@@ -250,39 +278,11 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
-    /// Hot iPhone: drop the frame rate before iOS has to stop the camera ("system pressure").
+    /// Report pressure, but never silently rewrite a requested 60 fps stream to 20/15 fps.
+    /// The measured capture/encode counters tell the user when the device can no longer sustain it.
     private func applyPressure(_ device: AVCaptureDevice) {
         let level = device.systemPressureState.level
-        // Cinematic formats publish a separate, narrower frame-rate range. Do not
-        // force a non-Cinematic pressure fallback onto a Cinematic-only format.
-        let fps: Int
-        if cinematicActive {
-            fps = presetFPS
-        } else {
-            switch level {
-            case .critical, .shutdown: fps = min(presetFPS, 15)
-            case .serious: fps = min(presetFPS, 20)
-            default: fps = presetFPS
-            }
-        }
-        let supportsFPS: Bool
-        if cinematicActive {
-            if #available(iOS 26.0, *), let range = device.activeFormat.videoFrameRateRangeForCinematicVideo {
-                supportsFPS = range.minFrameRate <= Double(fps) && Double(fps) <= range.maxFrameRate
-            } else {
-                supportsFPS = false
-            }
-        } else {
-            supportsFPS = device.activeFormat.videoSupportedFrameRateRanges.contains {
-                $0.minFrameRate <= Double(fps) && Double(fps) <= $0.maxFrameRate
-            }
-        }
-        guard supportsFPS, (try? device.lockForConfiguration()) != nil else { return }
-        let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
-        device.activeVideoMinFrameDuration = duration
-        device.activeVideoMaxFrameDuration = duration
-        device.unlockForConfiguration()
-        print("QBT: system pressure \(level.rawValue), \(fps) fps")
+        print("QBT: system pressure \(level.rawValue), requested=\(presetFPS) fps, cinematic=\(cinematicActive)")
     }
 
     @objc private func sessionRuntimeError() {
@@ -558,10 +558,16 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         defer { device.unlockForConfiguration() }
         device.activeFormat = format
         if supportsRequestedFPS(format) {
-            // Fixed frame rate: auto exposure must not stretch frames in low light.
+            // Do not let iOS silently change a requested 60 fps stream to 30/24 in low light.
+            // Exposure time must be managed independently of the requested frame cadence.
+            device.isAutoVideoFrameRateEnabled = false
             let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
             device.activeVideoMinFrameDuration = duration
             device.activeVideoMaxFrameDuration = duration
+            let actualMaxFPS = 1.0 / device.activeVideoMinFrameDuration.seconds
+            guard abs(actualMaxFPS - Double(fps)) < 0.1 else {
+                throw CaptureError.formatUnavailable
+            }
         }
         if format.isVideoHDRSupported {
             device.automaticallyAdjustsVideoHDREnabled = false
@@ -659,9 +665,50 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             return
         }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         videoSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
         frameClock.withLock { lastFrameTime = CACurrentMediaTime() }
-        onFrame?(pixelBuffer, CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+        metricFrames += 1
+        emitCaptureMetricsIfNeeded()
+
+        // A bounded handoff prevents expensive 4K effects from blocking AVFoundation's
+        // serial sample-buffer callback queue. Retain at most two camera surfaces.
+        let accepted = framePipelineLock.withLock { () -> Bool in
+            guard processingFramesInFlight < 2 else { return false }
+            processingFramesInFlight += 1
+            return true
+        }
+        guard accepted else {
+            metricDroppedFrames += 1
+            emitCaptureMetricsIfNeeded()
+            return
+        }
+        frameProcessingQueue.async { [weak self] in
+            guard let self else { return }
+            self.onFrame?(pixelBuffer, pts)
+            self.framePipelineLock.withLock {
+                self.processingFramesInFlight = max(0, self.processingFramesInFlight - 1)
+            }
+        }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard output === self.output else { return }
+        metricDroppedFrames += 1
+        emitCaptureMetricsIfNeeded()
+    }
+
+    /// Metrics are based on frames actually delivered by AVCaptureVideoDataOutput, not the requested preset.
+    private func emitCaptureMetricsIfNeeded() {
+        let now = CACurrentMediaTime()
+        let elapsed = now - metricWindowStart
+        guard elapsed >= 1 else { return }
+        let measuredFPS = Double(metricFrames) / elapsed
+        let dropped = metricDroppedFrames
+        metricFrames = 0
+        metricDroppedFrames = 0
+        metricWindowStart = now
+        onCaptureMetrics?(measuredFPS, dropped)
     }
 }
 
