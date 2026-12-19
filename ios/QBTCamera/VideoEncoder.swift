@@ -13,10 +13,16 @@ final class VideoEncoder {
     var onEncodedFrame: ((Data, Bool, UInt64) -> Void)?
     /// Reports the real VideoToolbox session result after a format/codec change.
     var onSessionCreated: ((Bool, VideoCodec, Int32, Int32, Int, Int) -> Void)?
+    /// Measured compressed frames emitted by VideoToolbox, not the requested encoder cadence.
+    var onEncodedMetrics: ((Double, Int) -> Void)?
 
     private static let startCode: [UInt8] = [0, 0, 0, 1]
 
     private let lock = NSLock()
+    private let metricsLock = NSLock()
+    private var metricsStart = ProcessInfo.processInfo.systemUptime
+    private var metricsFrames = 0
+    private var metricsFailures = 0
     private var session: VTCompressionSession?
     private var size = (width: Int32(0), height: Int32(0))
     private var fps = 30
@@ -114,6 +120,8 @@ final class VideoEncoder {
         }
         if status == kVTInvalidSessionErr { // happens after the app returns from background
             if let retired = lock.withLock({ takeSession() }) { VTCompressionSessionInvalidate(retired) }
+        } else if status != noErr {
+            recordEncodeFailure()
         }
     }
 
@@ -196,7 +204,27 @@ final class VideoEncoder {
 
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let ptsMicros = pts.isValid ? UInt64(max(0, pts.seconds) * 1_000_000) : 0
+        recordEncodedFrame()
         onEncodedFrame?(annexB, isKeyframe, ptsMicros)
+    }
+
+    private func recordEncodedFrame() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let report: (Double, Int)? = metricsLock.withLock {
+            metricsFrames += 1
+            let elapsed = now - metricsStart
+            guard elapsed >= 1 else { return nil }
+            let value = (Double(metricsFrames) / elapsed, metricsFailures)
+            metricsFrames = 0
+            metricsFailures = 0
+            metricsStart = now
+            return value
+        }
+        if let report { onEncodedMetrics?(report.0, report.1) }
+    }
+
+    private func recordEncodeFailure() {
+        metricsLock.withLock { metricsFailures += 1 }
     }
 
     private func appendParameterSets(of format: CMFormatDescription, codec frameCodec: VideoCodec, to data: inout Data) {
