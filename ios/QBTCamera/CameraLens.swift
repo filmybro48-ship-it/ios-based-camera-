@@ -112,6 +112,38 @@ enum CameraLens: String, CaseIterable, Identifiable {
         return nil
     }
 
+    /// Returns the Center Stage front-camera format that can provide the requested
+    /// resolution and frame rate while supporting both native portrait and landscape crops.
+    /// This is a Standard-mode capability: Cinematic and depth sessions must not apply
+    /// the dynamic crop to their separate capture graphs.
+    static func frontFramingFormat(on device: AVCaptureDevice, preset: StreamPreset) -> AVCaptureDevice.Format? {
+        guard #available(iOS 26.0, *),
+              device.position == .front,
+              device.deviceType == .builtInUltraWideCamera else { return nil }
+
+        let (targetWidth, _) = preset.dimensions
+        let candidates = device.formats.filter { format in
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+            return dimensions.width == dimensions.height
+                && dimensions.width >= targetWidth
+                && subtype == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                && format.supportedDynamicAspectRatios.contains(.ratio9x16)
+                && format.supportedDynamicAspectRatios.contains(.ratio16x9)
+                && format.videoSupportedFrameRateRanges.contains {
+                    $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
+                }
+        }
+
+        return candidates.min { left, right in
+            if left.isVideoBinned != right.isVideoBinned { return !left.isVideoBinned }
+            let leftWidth = CMVideoFormatDescriptionGetDimensions(left.formatDescription).width
+            let rightWidth = CMVideoFormatDescriptionGetDimensions(right.formatDescription).width
+            if leftWidth != rightWidth { return leftWidth < rightWidth }
+            return left.videoFieldOfView > right.videoFieldOfView
+        }
+    }
+
     /// The same camera with a depth sensor next to it: LiDAR behind the main camera,
     /// TrueDepth at the front. Other lenses have no depth.
     var depthDevice: AVCaptureDevice? {
