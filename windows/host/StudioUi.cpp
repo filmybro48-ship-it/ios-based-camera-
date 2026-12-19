@@ -72,7 +72,7 @@ enum : int {
     kProcessingBase = 190,
     kBackdropImage = 200, kLutLoad, kLutStrength, kLutRemove, kPrompterEdit,
     kCaptureModeBase = 220, kCodecBase = 230,
-    kFrontPortrait = 240, kFrontLandscape, kZoomPresetBase = 250,
+    kFrontPortrait = 240, kFrontLandscape, kZoomPresetBase = 250, kFramingQuick = 260,
     // Animation slots that aren't widgets.
     kTabIndicatorX = 5000, kLensIndicatorX, kLensIndicatorWidth, kScroll, kThemeBlend,
 };
@@ -715,6 +715,16 @@ void StudioUi::DrawControlStrip(Rect area) {
         torch_ = torchOn ? 0 : 0.5;
         Queue(Group::Torch, Format(R"({"cmd":"torch","value":%.2f})", torch_));
     }
+    if (connected_ && lens_ == "front" && frontFramingAvailable_ && x + 116 < area.right - 120) {
+        const Rect framingRect{x, rowTop, x + 108, rowBottom};
+        if (Chip(kFramingQuick, framingRect, frontFramingLandscape_ ? L"Landscape" : L"Portrait",
+                 true, connected_)) {
+            frontFramingLandscape_ = !frontFramingLandscape_;
+            Queue(Group::Framing, Format(R"({"cmd":"frontFraming","landscape":%s})",
+                                         frontFramingLandscape_ ? "true" : "false"));
+        }
+        x += 116;
+    }
     if (connected_ && hasTorch_ && !torchAvailable_ && !torchOn)
         Text(L"Torch unavailable: iPhone too warm", {x, rowTop, area.right - 200, rowBottom}, smallFormat_.Get(), kAmber);
 
@@ -748,8 +758,11 @@ void StudioUi::DrawControlStrip(Rect area) {
     tile(0, kIconTimer, kGreen, L"Latency", roundTripMillis_ >= 0 && live ? WideFormat(L"%.0f ms", roundTripMillis_) : L"—",
          roundTripMillis_ < 80 ? palette_.text : kAmber);
     tile(1, kIconPulse, kCyan, L"Stream", live ? WideFormat(L"%.1f Mbps", status_.megabits) : L"—", palette_.text);
-    tile(2, kIconVideo, kBlue, L"Capture / Encode / PC", live ? WideFormat(L"%.0f / %.0f / %.0f", captureFPS_, encodedFPS_, status_.fps) : L"—",
-         live && (captureFPS_ + 2 < 60 || encodedFPS_ + 2 < 60 || encodeFailures_ > 0) ? kAmber : palette_.text);
+    tile(2, kIconVideo, kBlue, L"Capture / Encode / Decode / PC",
+         live ? WideFormat(L"%.0f / %.0f / %.0f / %.0f", captureFPS_, encodedFPS_, status_.decodeFPS, status_.fps) : L"—",
+         live && (captureFPS_ + 2 < 60 || encodedFPS_ + 2 < 60 || status_.decodeFPS + 2 < 60
+                  || status_.fps + 2 < 60 || encodeFailures_ > 0 || status_.renderDrops > 0)
+             ? kAmber : palette_.text);
     std::wstring heat = L"—";
     Color heatColor = palette_.text;
     if (connected_ && thermal_ == "nominal") heat = L"Normal";
