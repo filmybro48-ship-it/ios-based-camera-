@@ -87,6 +87,9 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             do {
                 try configure(lens: lens, preset: preset, depth: depth && !cinematic, cinematic: cinematic)
             } catch {
+                if #available(iOS 26.0, *), cinematic && lens == .front {
+                    setFrontCenterStageForCinematic(false)
+                }
                 onError?(error)
                 return
             }
@@ -271,6 +274,9 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     private func configure(lens: CameraLens, preset: StreamPreset, depth: Bool, cinematic: Bool) throws {
+        // Disable Center Stage before discovering/checking front Cinematic formats.
+        // The front Center Stage crop can otherwise hide the TrueDepth Cinematic formats.
+        setFrontCenterStageForCinematic(cinematic && lens == .front)
         // Depth devices only have depth in some formats (often not 4K): fall back to the plain lens.
         if !cinematic, depth, let depthDevice = lens.depthDevice, depthDevice.formats.contains(where: { Self.matches($0, preset, depth: true) }) {
             try configure(lens: lens, device: depthDevice, preset: preset, depth: true, cinematic: false)
@@ -294,22 +300,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private func configure(lens: CameraLens, device: AVCaptureDevice, preset: StreamPreset, depth: Bool, cinematic: Bool) throws {
         self.lens = lens
         self.cinematicActive = cinematic
-        // Center Stage auto-framing can hide the front TrueDepth Cinematic formats.
-        // Mirror the working Cloude Camera setup, and restore the user's prior state
-        // when leaving front Cinematic mode.
-        if #available(iOS 26.0, *) {
-            if cinematic && lens == .front {
-                if previousCenterStageEnabled == nil {
-                    previousCenterStageEnabled = AVCaptureDevice.isCenterStageEnabled
-                }
-                AVCaptureDevice.centerStageControlMode = .cooperative
-                AVCaptureDevice.isCenterStageEnabled = false
-            } else if let previousCenterStageEnabled {
-                AVCaptureDevice.centerStageControlMode = .cooperative
-                AVCaptureDevice.isCenterStageEnabled = previousCenterStageEnabled
-                self.previousCenterStageEnabled = nil
-            }
-        }
+        setFrontCenterStageForCinematic(cinematic && lens == .front)
         session.beginConfiguration()
         defer { session.commitConfiguration() }
 
@@ -386,6 +377,21 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             videoQueue.async { [weak self] in self?.onFaces?(nil) }
         }
         trackRotation(of: device)
+    }
+
+    @available(iOS 26.0, *)
+    private func setFrontCenterStageForCinematic(_ enabled: Bool) {
+        if enabled {
+            if previousCenterStageEnabled == nil {
+                previousCenterStageEnabled = AVCaptureDevice.isCenterStageEnabled
+            }
+            AVCaptureDevice.centerStageControlMode = .cooperative
+            AVCaptureDevice.isCenterStageEnabled = false
+        } else if let previousCenterStageEnabled {
+            AVCaptureDevice.centerStageControlMode = .cooperative
+            AVCaptureDevice.isCenterStageEnabled = previousCenterStageEnabled
+            self.previousCenterStageEnabled = nil
+        }
     }
 
     private static func matches(_ format: AVCaptureDevice.Format, _ preset: StreamPreset, depth: Bool) -> Bool {
