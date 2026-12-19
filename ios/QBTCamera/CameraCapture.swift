@@ -543,6 +543,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             candidates = [cinematicFormat]
         } else if dynamicFront {
             candidates = device.formats.filter { candidate in
+                guard #available(iOS 26.0, *) else { return false }
                 let dimensions = CMVideoFormatDescriptionGetDimensions(candidate.formatDescription)
                 let ratios = candidate.supportedDynamicAspectRatios
                 return dimensions.width == dimensions.height
