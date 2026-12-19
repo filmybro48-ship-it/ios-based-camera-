@@ -1,4 +1,5 @@
 import AVFoundation
+import VideoToolbox
 
 /// Applies commands from the PC to the active camera and describes the camera as JSON
 /// (capabilities after every reconfiguration, live state a few times a second).
@@ -86,8 +87,8 @@ enum CameraControl {
             "minZoom": finite(device.minAvailableVideoZoomFactor),
             "maxZoom": finite(maxZoom(of: device)),
             "torch": device.hasTorch,
-            "hevc": true,
-            "codecs": "h264,hevc",
+            "hevc": VTIsHardwareEncodeSupported(kCMVideoCodecType_HEVC),
+            "codecs": VTIsHardwareEncodeSupported(kCMVideoCodecType_HEVC) ? "h264,hevc" : "h264",
             "depthAvailable": lens.depthDevice != nil,
             "cinematicAvailable": cinematicSupported(by: lens.cinematicDevice, preset: preset),
             "captureModes": captureModes(for: lens, preset: preset).joined(separator: ","),
