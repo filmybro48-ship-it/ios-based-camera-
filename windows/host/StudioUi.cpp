@@ -1675,7 +1675,13 @@ void StudioUi::OnCapabilities(const JsonObject& caps) {
         if (comma == std::string::npos) break;
         rateStart = comma + 1;
     }
-    if (frameRates_.empty()) frameRates_ = {30, 60};
+    if (frameRates_.empty()) {
+        if (caps.Has("frameRates")) {
+            frameRates_.push_back(std::max(1, static_cast<int>(caps.Number("fps", 30))));
+        } else {
+            frameRates_ = {30, 60}; // Compatibility with older phone builds.
+        }
+    }
     std::sort(frameRates_.begin(), frameRates_.end());
     frameRates_.erase(std::unique(frameRates_.begin(), frameRates_.end()), frameRates_.end());
     // Background effects run on the iPhone by default: tell it once when it connects,
