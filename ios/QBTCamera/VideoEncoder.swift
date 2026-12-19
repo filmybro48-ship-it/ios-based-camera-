@@ -155,14 +155,24 @@ final class VideoEncoder {
     // Must be called with `lock` held.
     private func makeSession(width: Int32, height: Int32) -> VTCompressionSession? {
         var session: VTCompressionSession?
-        let lowLatency = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
+        // This is a real-time webcam pipeline: require Apple's hardware encoder rather than
+        // silently falling back to software and then reporting the requested 60 fps as achieved.
+        let hardwareLowLatency = [
+            kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
+            kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true
+        ] as CFDictionary
+        let hardwareOnly = [
+            kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true
+        ] as CFDictionary
         var status = VTCompressionSessionCreate(allocator: nil, width: width, height: height,
-                                                codecType: codec == .h264 ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC, encoderSpecification: lowLatency,
+                                                codecType: codec == .h264 ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC,
+                                                encoderSpecification: hardwareLowLatency,
                                                 imageBufferAttributes: nil, compressedDataAllocator: nil,
                                                 outputCallback: nil, refcon: nil, compressionSessionOut: &session)
         if status != noErr {
             status = VTCompressionSessionCreate(allocator: nil, width: width, height: height,
-                                                codecType: codec == .h264 ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC, encoderSpecification: nil,
+                                                codecType: codec == .h264 ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC,
+                                                encoderSpecification: hardwareOnly,
                                                 imageBufferAttributes: nil, compressedDataAllocator: nil,
                                                 outputCallback: nil, refcon: nil, compressionSessionOut: &session)
         }
