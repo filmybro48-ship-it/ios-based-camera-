@@ -1,5 +1,12 @@
 import VideoToolbox
 
+enum VideoCodec: String, CaseIterable {
+    case h264
+    case hevc
+
+    var title: String { self == .h264 ? "H.264" : "HEVC" }
+}
+
 /// Hardware H.264 encoder tuned for real-time: low-latency rate control, no B-frames, keyframes on demand.
 final class VideoEncoder {
     /// Annex B access unit, keyframe flag, capture time in microseconds. Called on a VideoToolbox thread.
@@ -15,6 +22,7 @@ final class VideoEncoder {
     private var bitrateChanged = false
     private var keyframeRequested = false
     private var needsReset = false
+    private var codec: VideoCodec = .h264
 
     deinit {
         if let session { VTCompressionSessionInvalidate(session) }
@@ -22,10 +30,11 @@ final class VideoEncoder {
 
     /// New settings take effect on the next frame (the session is rebuilt there, off the main thread:
     /// tearing down a busy 4K session can block for seconds and the system kills apps that hang).
-    func configure(fps: Int, bitrate: Int) {
+    func configure(fps: Int, bitrate: Int, codec: VideoCodec = .h264) {
         lock.withLock {
             self.fps = fps
             self.bitrate = bitrate
+            self.codec = codec
             bitrateChanged = false
             needsReset = true
         }
@@ -98,12 +107,12 @@ final class VideoEncoder {
         var session: VTCompressionSession?
         let lowLatency = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
         var status = VTCompressionSessionCreate(allocator: nil, width: width, height: height,
-                                                codecType: kCMVideoCodecType_H264, encoderSpecification: lowLatency,
+                                                codecType: codec == .h264 ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC, encoderSpecification: lowLatency,
                                                 imageBufferAttributes: nil, compressedDataAllocator: nil,
                                                 outputCallback: nil, refcon: nil, compressionSessionOut: &session)
         if status != noErr {
             status = VTCompressionSessionCreate(allocator: nil, width: width, height: height,
-                                                codecType: kCMVideoCodecType_H264, encoderSpecification: nil,
+                                                codecType: codec == .h264 ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC, encoderSpecification: nil,
                                                 imageBufferAttributes: nil, compressedDataAllocator: nil,
                                                 outputCallback: nil, refcon: nil, compressionSessionOut: &session)
         }
@@ -114,7 +123,7 @@ final class VideoEncoder {
         }
         set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse) // no B-frames
-        set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_ConstrainedHigh_AutoLevel)
+        set(kVTCompressionPropertyKey_ProfileLevel, codec == .h264 ? kVTProfileLevel_H264_ConstrainedHigh_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel)
         set(kVTCompressionPropertyKey_AverageBitRate, bitrate as CFNumber)
         set(kVTCompressionPropertyKey_DataRateLimits, [bitrate * 3 / 2 / 8, 1] as CFArray) // bytes per second cap
         set(kVTCompressionPropertyKey_ExpectedFrameRate, fps as CFNumber)
@@ -163,17 +172,31 @@ final class VideoEncoder {
 
     private func appendParameterSets(of format: CMFormatDescription, to data: inout Data) {
         var count = 0
-        guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: 0, parameterSetPointerOut: nil,
-                                                                 parameterSetSizeOut: nil, parameterSetCountOut: &count,
-                                                                 nalUnitHeaderLengthOut: nil) == noErr else { return }
+        let status: OSStatus
+        if codec == .h264 {
+            status = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                format, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil,
+                parameterSetCountOut: &count, nalUnitHeaderLengthOut: nil)
+        } else {
+            status = CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                format, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil,
+                parameterSetCountOut: &count, nalUnitHeaderLengthOut: nil)
+        }
+        guard status == noErr else { return }
         for index in 0..<count {
             var pointer: UnsafePointer<UInt8>?
             var size = 0
-            guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: index,
-                                                                     parameterSetPointerOut: &pointer,
-                                                                     parameterSetSizeOut: &size, parameterSetCountOut: nil,
-                                                                     nalUnitHeaderLengthOut: nil) == noErr,
-                  let pointer else { continue }
+            let result: OSStatus
+            if codec == .h264 {
+                result = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                    format, parameterSetIndex: index, parameterSetPointerOut: &pointer,
+                    parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
+            } else {
+                result = CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                    format, parameterSetIndex: index, parameterSetPointerOut: &pointer,
+                    parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
+            }
+            guard result == noErr, let pointer else { continue }
             data.append(contentsOf: Self.startCode)
             data.append(pointer, count: size)
         }
