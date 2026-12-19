@@ -388,7 +388,7 @@ final class StreamEngine: ObservableObject {
         encoder.configure(fps: preset.fps, bitrate: preset.bitrate, codec: videoCodec)
         auxEncoder.configure(fps: preset.fps, bitrate: 3_000_000, codec: videoCodec)
         server.setFrameRate(preset.fps)
-        camera.start(lens: lens, preset: preset, orientation: orientation, depth: effectSettings.wantsDepth && !cinematicEnabled, cinematic: cinematicEnabled)
+        camera.start(lens: lens, preset: preset, orientation: orientation, depth: !cinematicEnabled, cinematic: cinematicEnabled)
     }
 
     private func applyAudio() {
