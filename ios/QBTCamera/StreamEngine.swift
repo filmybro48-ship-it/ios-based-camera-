@@ -53,6 +53,8 @@ final class StreamEngine: ObservableObject {
         didSet {
             guard videoCodec != oldValue else { return }
             defaults.set(videoCodec.rawValue, forKey: Keys.codec)
+            encoder.suspendOutputForReconfiguration()
+            auxEncoder.suspendOutputForReconfiguration()
             sendCodecState()
             applyCameraSettings()
             refreshState()
