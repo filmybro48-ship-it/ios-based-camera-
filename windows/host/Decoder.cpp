@@ -4,10 +4,29 @@
 #include <mferror.h>
 #include <wmcodecdsp.h>
 
-HRESULT H264Decoder::Initialize(ID3D11Device* device) {
+HRESULT H264Decoder::Initialize(ID3D11Device* device, bool hevc) {
     RETURN_IF_FAILED(MFCreateDXGIDeviceManager(&resetToken_, &deviceManager_));
     RETURN_IF_FAILED(deviceManager_->ResetDevice(device, resetToken_));
-    RETURN_IF_FAILED(CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&decoder_)));
+    ComPtr<IMFMediaType> input;
+    RETURN_IF_FAILED(MFCreateMediaType(&input));
+    RETURN_IF_FAILED(input->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
+    RETURN_IF_FAILED(input->SetGUID(MF_MT_SUBTYPE, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264));
+    RETURN_IF_FAILED(input->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
+
+    IMFActivate** activations = nullptr;
+    UINT32 activationCount = 0;
+    const HRESULT enumStatus = MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL, input.Get(), nullptr,
+                                         &activations, &activationCount);
+    if (FAILED(enumStatus) || activationCount == 0) {
+        if (activations) CoTaskMemFree(activations);
+        qbt::Log("decoder: no registered %s Media Foundation decoder (HEVC may require Microsoft's HEVC Video Extensions)",
+                 hevc ? "HEVC" : "H.264");
+        return FAILED(enumStatus) ? enumStatus : MF_E_TOPO_CODEC_NOT_FOUND;
+    }
+    HRESULT activateStatus = activations[0]->ActivateObject(IID_PPV_ARGS(&decoder_));
+    for (UINT32 i = 0; i < activationCount; ++i) activations[i]->Release();
+    CoTaskMemFree(activations);
+    RETURN_IF_FAILED(activateStatus);
 
     ComPtr<IMFAttributes> attributes;
     RETURN_IF_FAILED(decoder_->GetAttributes(&attributes));
@@ -20,17 +39,12 @@ HRESULT H264Decoder::Initialize(ID3D11Device* device) {
     attributes->SetUINT32(MF_LOW_LATENCY, TRUE); // emit each frame immediately, no reorder buffering
     RETURN_IF_FAILED(decoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(deviceManager_.Get())));
 
-    ComPtr<IMFMediaType> input;
-    RETURN_IF_FAILED(MFCreateMediaType(&input));
-    RETURN_IF_FAILED(input->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
-    RETURN_IF_FAILED(input->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264));
-    RETURN_IF_FAILED(input->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
     RETURN_IF_FAILED(decoder_->SetInputType(0, input.Get(), 0));
     if (SUCCEEDED(ConfigureOutput())) outputConfigured_ = true; // otherwise after the first SPS
 
     RETURN_IF_FAILED(decoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
     RETURN_IF_FAILED(decoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
-    qbt::Log("decoder: hardware H.264 decoder ready");
+    qbt::Log("decoder: Media Foundation %s decoder ready", hevc ? "HEVC" : "H.264");
     return S_OK;
 }
 
