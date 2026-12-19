@@ -27,6 +27,7 @@ struct CameraUIState: Equatable {
     var manualExposure = true
     var manualWhiteBalance = true
     var manualFocus = true
+    var cinematicAvailable = false
 
     init() {}
 
@@ -62,5 +63,6 @@ struct CameraUIState: Equatable {
         manualExposure = flag(caps, "manualExposure", true)
         manualWhiteBalance = flag(caps, "manualWB", true)
         manualFocus = flag(caps, "manualFocus", true)
+        cinematicAvailable = flag(caps, "cinematicAvailable", false)
     }
 }
