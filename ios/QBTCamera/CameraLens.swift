@@ -89,7 +89,13 @@ enum CameraLens: String, CaseIterable, Identifiable {
             let candidates = device.formats.filter { format in
                 let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
                 let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
-                guard dimensions.width == width, dimensions.height == height,
+                let exactDimensions = dimensions.width == width && dimensions.height == height
+                let centerStageFrontFormat = self == .front
+                    && dimensions.width == dimensions.height
+                    && dimensions.width >= width
+                    && format.supportedDynamicAspectRatios.contains(.ratio9x16)
+                    && format.supportedDynamicAspectRatios.contains(.ratio16x9)
+                guard (exactDimensions || centerStageFrontFormat),
                       subtype == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                       format.isCinematicVideoCaptureSupported,
                       let cinematicRange = format.videoFrameRateRangeForCinematicVideo else { return false }
