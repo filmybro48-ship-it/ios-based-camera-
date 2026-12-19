@@ -44,6 +44,15 @@ final class StreamEngine: ObservableObject {
     @Published var preset: StreamPreset {
         didSet {
             guard preset != oldValue else { return }
+            // Standard capture supports 60 fps, but Apple's Cinematic mode is a
+            // separate 30 fps capture path. Never configure a Cinematic session at 60.
+            if captureMode == .cinematic && preset.fps > CameraLens.cinematicMaximumFPS {
+                var compatible = preset
+                compatible.fps = CameraLens.cinematicMaximumFPS
+                self.preset = compatible
+                showNotice("Cinematic capture is limited to 30 fps. Switched to 30 fps.")
+                return
+            }
             defaults.set(preset.resolution.rawValue, forKey: Keys.resolution)
             defaults.set(preset.fps, forKey: Keys.fps)
             applyCameraSettings()
@@ -54,7 +63,16 @@ final class StreamEngine: ObservableObject {
         didSet {
             guard captureMode != oldValue else { return }
             defaults.set(captureMode.rawValue, forKey: Keys.captureMode)
-            applyCameraSettings()
+            if captureMode == .cinematic && preset.fps > CameraLens.cinematicMaximumFPS {
+                var compatible = preset
+                compatible.fps = CameraLens.cinematicMaximumFPS
+                // preset.didSet performs the single camera reconfiguration using
+                // the already-selected Cinematic mode.
+                preset = compatible
+                showNotice("Cinematic capture is limited to 30 fps. Switched to 30 fps.")
+            } else {
+                applyCameraSettings()
+            }
             refreshState()
         }
     }
@@ -188,7 +206,10 @@ final class StreamEngine: ObservableObject {
 
         Self.connectPipeline(camera: camera, effects: effects, preview: preview, encoder: encoder, auxEncoder: auxEncoder,
                              server: server, preset: { [weak self] in self?.preset ?? StreamPreset(resolution: .fullHD, fps: 30) },
-                             codec: { [weak self] in self?.videoCodec ?? .h264 })
+                             codec: { [weak self] in self?.videoCodec ?? .h264 },
+                             onCapabilities: { [weak self] capabilities in
+                                 Task { @MainActor in self?.cachedCameraCapabilities = capabilities }
+                             })
         encoder.onEncodedMetrics = { [weak self] measuredFPS, failures in
             Task { @MainActor in
                 self?.encodedFPS = measuredFPS
@@ -245,7 +266,8 @@ final class StreamEngine: ObservableObject {
     /// Nonisolated so these per-frame closures are not tied to the main actor.
     private nonisolated static func connectPipeline(camera: CameraCapture, effects: VideoEffects, preview: PreviewSink,
                                                    encoder: VideoEncoder, auxEncoder: VideoEncoder, server: StreamServer,
-                                                   preset: @escaping () -> StreamPreset, codec: @escaping () -> VideoCodec) {
+                                                   preset: @escaping () -> StreamPreset, codec: @escaping () -> VideoCodec,
+                                                   onCapabilities: @escaping ([String: Any]) -> Void) {
         effects.onAuxFrame = { buffer, pts in
             if server.hasClient { auxEncoder.encode(buffer, pts: pts) }
         }
@@ -298,9 +320,11 @@ final class StreamEngine: ObservableObject {
         camera.onDepth = { depth in effects.updateDepth(depth) }
         camera.onFaces = { faces in effects.updateFaces(faces) }
         camera.onConfigured = { device, lens in
-            var caps = capabilities(of: device, lens: lens, preset: preset())
-            caps["codec"] = codec().rawValue
-            if let json = CameraControl.encode(caps) { server.sendMessage(json) }
+            let caps = capabilities(of: device, lens: lens, preset: preset())
+            onCapabilities(caps)
+            var message = caps
+            message["codec"] = codec().rawValue
+            if let json = CameraControl.encode(message) { server.sendMessage(json) }
         }
     }
 
@@ -562,12 +586,23 @@ final class StreamEngine: ObservableObject {
 
     private func sendCapabilities() {
         let server = server
+        if !cachedCameraCapabilities.isEmpty {
+            var message = cachedCameraCapabilities
+            message["codec"] = videoCodec.rawValue
+            if let json = CameraControl.encode(message) { server.sendMessage(json) }
+            return
+        }
+
+        // Startup can race the first onConfigured callback. Perform a one-time
+        // fallback query only until the cache is populated.
         let currentPreset = preset
         let currentCodec = videoCodec
-        camera.readDevice { device, lens in
-            var caps = Self.capabilities(of: device, lens: lens, preset: currentPreset)
-            caps["codec"] = currentCodec.rawValue
-            if let json = CameraControl.encode(caps) { server.sendMessage(json) }
+        camera.readDevice { [weak self] device, lens in
+            let caps = Self.capabilities(of: device, lens: lens, preset: currentPreset)
+            Task { @MainActor in self?.cachedCameraCapabilities = caps }
+            var message = caps
+            message["codec"] = currentCodec.rawValue
+            if let json = CameraControl.encode(message) { server.sendMessage(json) }
         }
     }
 
@@ -576,8 +611,8 @@ final class StreamEngine: ObservableObject {
         thermal = ProcessInfo.processInfo.thermalState
         let server = server
         let effects = effects
-        let currentPreset = preset
         let connected = clientName != nil
+        let capabilitySnapshot = cachedCameraCapabilities
         var extras: [String: Any] = [
             "audioEnabled": audioEnabled && !microphoneDenied,
             "microphoneDenied": microphoneDenied,
@@ -603,7 +638,12 @@ final class StreamEngine: ObservableObject {
         extras.merge(Self.dictionary(of: effects.current)) { _, effect in effect }
         camera.readDevice { [weak self] device, lens in
             var state = CameraControl.state(of: device, lens: lens)
-            var caps = CameraControl.capabilities(of: device, lens: lens, preset: currentPreset)
+            var caps = capabilitySnapshot
+            if caps.isEmpty {
+                caps = Self.capabilities(of: device, lens: lens,
+                                         preset: StreamPreset(resolution: .fullHD, fps: 30))
+                Task { @MainActor in self?.cachedCameraCapabilities = caps }
+            }
             self?.camera.readCinematicAperture { aperture, apertureMin, apertureMax, cinematicEnabled in
                 state["simulatedAperture"] = aperture
                 state["cinematicActive"] = cinematicEnabled
