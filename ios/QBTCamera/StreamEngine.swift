@@ -271,7 +271,7 @@ final class StreamEngine: ObservableObject {
                     // selection in sync with the graph AVFoundation actually retained.
                     self.camera.readCinematicAperture { _, _, _, cinematicStillActive in
                         guard cinematicStillActive else { return }
-                        Task { @MainActor in
+                        Task { @MainActor [weak self] in
                             guard let self, self.captureMode == .standard else { return }
                             self.captureMode = .cinematic
                             self.showNotice("Standard mode could not be selected. The previous Cinematic session remains active.")
