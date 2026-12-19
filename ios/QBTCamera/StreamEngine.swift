@@ -505,7 +505,13 @@ final class StreamEngine: ObservableObject {
             showNotice("Front framing is unavailable for the selected camera format.")
             return
         }
-        if captureMode == .cinematic { captureMode = .standard }
+        if captureMode == .cinematic {
+            // The new Standard session applies the requested ratio before its first frame.
+            // Do not race the asynchronous initial crop with a second device-configuration lock.
+            frontFramingLandscape = landscape
+            captureMode = .standard
+            return
+        }
         camera.setFrontFraming(landscape: landscape) { [weak self] success in
             Task { @MainActor in
                 guard let self else { return }
