@@ -88,10 +88,19 @@ enum CameraLens: String, CaseIterable, Identifiable {
         for device in cinematicDevices {
             let candidates = device.formats.filter { format in
                 let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
                 guard dimensions.width == width, dimensions.height == height,
+                      subtype == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                       format.isCinematicVideoCaptureSupported,
-                      let range = format.videoFrameRateRangeForCinematicVideo else { return false }
-                return range.minFrameRate <= requestedFPS && requestedFPS <= range.maxFrameRate
+                      let cinematicRange = format.videoFrameRateRangeForCinematicVideo else { return false }
+                // activeVideoMin/MaxFrameDuration are validated against the ordinary
+                // videoSupportedFrameRateRanges, even when Cinematic is enabled.
+                let standardRangeSupportsFPS = format.videoSupportedFrameRateRanges.contains {
+                    $0.minFrameRate <= requestedFPS && requestedFPS <= $0.maxFrameRate
+                }
+                return standardRangeSupportsFPS
+                    && cinematicRange.minFrameRate <= requestedFPS
+                    && requestedFPS <= cinematicRange.maxFrameRate
             }
             if let format = candidates.min(by: { left, right in
                 if left.isVideoBinned != right.isVideoBinned { return !left.isVideoBinned }
