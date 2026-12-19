@@ -70,7 +70,7 @@ final class VideoEncoder {
     func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime) {
         let width = Int32(CVPixelBufferGetWidth(pixelBuffer))
         let height = Int32(CVPixelBufferGetHeight(pixelBuffer))
-        let (session, forceKeyframe, newBitrate, retired, frameCodec, frameGeneration): (VTCompressionSession?, Bool, Int?, VTCompressionSession?, VideoCodec, UInt64)? = lock.withLock {
+        let pending: (VTCompressionSession?, Bool, Int?, VTCompressionSession?, VideoCodec, UInt64)? = lock.withLock {
             guard !outputSuspended else { return nil }
             // Rotation changes the buffer size: rebuild so the stream carries the new SPS.
             var retired: VTCompressionSession?
@@ -87,7 +87,8 @@ final class VideoEncoder {
             defer { keyframeRequested = false }
             return (self.session, keyframeRequested, updatedBitrate, retired, codec, generation)
         }
-        guard let (session, forceKeyframe, newBitrate, retired, frameCodec, frameGeneration) else { return }
+        guard let pending else { return }
+        let (session, forceKeyframe, newBitrate, retired, frameCodec, frameGeneration) = pending
         if let retired { VTCompressionSessionInvalidate(retired) } // outside the lock: may wait for frames in flight
         guard let session else { return }
         if let newBitrate {
