@@ -63,6 +63,41 @@ struct ValueSlider: View {
     }
 }
 
+/// Cinematic aperture is committed once when the user releases the slider.
+/// AVFoundation requires the simulated aperture to be set while capture is stopped.
+struct CinematicApertureSlider: View {
+    let value: Double
+    let range: ClosedRange<Double>
+    let onCommit: (Double) -> Void
+    @State private var pendingValue: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "camera.aperture").foregroundStyle(.purple)
+                Text("Cinematic Aperture").foregroundStyle(.white.opacity(0.8))
+                Spacer(minLength: 4)
+                Text(String(format: "ƒ/%.1f", pendingValue ?? value))
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+            }
+            .font(.system(size: 11, weight: .bold))
+            Slider(value: Binding(get: {
+                (pendingValue ?? value).clamped(range.lowerBound, range.upperBound)
+            }, set: { pendingValue = $0 }), in: range, onEditingChanged: { editing in
+                guard !editing, let finalValue = pendingValue else { return }
+                onCommit(finalValue)
+                pendingValue = nil
+            })
+            .tint(.purple)
+        }
+        .padding(10)
+        .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(.white.opacity(0.08)))
+    }
+}
+
 // MARK: - Exposure
 
 struct ExposurePanel: View {
@@ -85,10 +120,8 @@ struct ExposurePanel: View {
 
             if state.cinematicActive,
                state.maxSimulatedAperture > state.minSimulatedAperture {
-                ValueSlider(title: "Cinematic Aperture", systemImage: "camera.aperture", tint: .purple,
-                            value: state.simulatedAperture,
-                            range: state.minSimulatedAperture...state.maxSimulatedAperture,
-                            format: { String(format: "ƒ/%.1f", $0) }) {
+                CinematicApertureSlider(value: state.simulatedAperture,
+                                         range: state.minSimulatedAperture...state.maxSimulatedAperture) {
                     engine.perform(["cmd": "aperture", "value": $0])
                 }
             }
@@ -300,7 +333,17 @@ struct StreamPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionCaption(title: "Stream", systemImage: "bolt.fill")
+            HStack {
+                SectionCaption(title: "Stream", systemImage: "bolt.fill")
+                Spacer()
+                Toggle("120 fps", isOn: $engine.highFrameRateEnabled)
+                    .labelsHidden()
+                    .tint(Palette.accent)
+                    .accessibilityLabel("Enable high frame rate capture")
+            }
+            Text("120 fps appears only for camera formats that iOS reports as supported.")
+                .font(.system(size: 10))
+                .foregroundStyle(Palette.secondaryText)
             HStack(spacing: 6) {
                 ForEach(StreamResolution.allCases) { resolution in
                     GlassChip(title: resolution.title, active: engine.preset.resolution == resolution) {
