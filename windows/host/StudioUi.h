@@ -235,6 +235,7 @@ private:
     bool manualExposure_ = false, manualWhiteBalance_ = false, manualFocus_ = false, hasTorch_ = false;
     bool torchAvailable_ = true;
     double minIso_ = 50, maxIso_ = 3200, minZoom_ = 1, maxZoom_ = 10, minBias_ = -2, maxBias_ = 2;
+    double minSimulatedAperture_ = 2, maxSimulatedAperture_ = 2, aperturePosition_ = 0;
     std::vector<double> shutterStops_;
     bool exposureAuto_ = true, whiteBalanceAuto_ = true, focusAuto_ = true;
     double iso_ = 0.3, shutter_ = 0.5, bias_ = 0.5, kelvin_ = 0.45, tint_ = 0.5, focus_ = 0.5, zoom_ = 0, torch_ = 0;
@@ -261,6 +262,7 @@ private:
     bool depthAvailable_ = false, cinematicAvailable_ = false, hevcAvailable_ = false;
     int fps_ = 0;
     std::vector<int> frameRates_{30, 60};
+    bool highFrameRateEnabled_ = false;
     bool blackout_ = false, prompterVisible_ = false, prompterPlaying_ = true;
     double prompterSpeed_ = 0.25; // 1…5 mapped to 0…1
     std::string thermal_;
