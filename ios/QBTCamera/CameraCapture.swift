@@ -75,6 +75,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var pressureObservation: NSKeyValueObservation?
     /// Requested frame cadence. Pressure is reported separately; it never silently rewrites this target.
     private var presetFPS = 30
+    private var pendingApertureUpdate: DispatchWorkItem?
     private let frameClock = NSLock()
     private var lastFrameTime = CACurrentMediaTime()
     private var lastRestart = 0.0
@@ -100,6 +101,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     func start(lens: CameraLens, preset: StreamPreset, orientation: VideoOrientation, depth: Bool = false,
                cinematic: Bool = false, frontFramingLandscape: Bool = false) {
         sessionQueue.async { [self] in
+            pendingApertureUpdate?.cancel()
+            pendingApertureUpdate = nil
             self.orientation = orientation
             self.frontFramingLandscape = frontFramingLandscape
             do {
@@ -175,20 +178,28 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// Set the native Cinematic simulated aperture (not a physical iris).
     func setSimulatedAperture(_ value: Double) {
         sessionQueue.async { [self] in
-            guard #available(iOS 26.0, *), let activeInput = input,
-                  activeInput.isCinematicVideoCaptureEnabled else { return }
-            let format = activeInput.device.activeFormat
-            let minimum = format.minSimulatedAperture
-            let maximum = format.maxSimulatedAperture
-            guard minimum > 0, maximum >= minimum, value.isFinite else { return }
+            pendingApertureUpdate?.cancel()
+            let update = DispatchWorkItem { [weak self] in
+                guard let self, #available(iOS 26.0, *), let activeInput = self.input,
+                      activeInput.isCinematicVideoCaptureEnabled else { return }
+                let format = activeInput.device.activeFormat
+                let minimum = format.minSimulatedAperture
+                let maximum = format.maxSimulatedAperture
+                guard minimum > 0, maximum >= minimum, value.isFinite else { return }
 
-            // Apple requires simulatedAperture to be assigned before Cinematic capture
-            // starts. Stop the running session for this one committed UI change, clamp
-            // against the exact active format, then restart the same capture graph.
-            let wasRunning = session.isRunning
-            if wasRunning { session.stopRunning() }
-            activeInput.simulatedAperture = Float(value).clamped(minimum, maximum)
-            if wasRunning { session.startRunning() }
+                // Apple requires simulatedAperture to be assigned before Cinematic capture
+                // starts. Stop the running session once after slider input settles, clamp
+                // against the exact active format, then restart the same capture graph.
+                let wasRunning = self.session.isRunning
+                if wasRunning { self.session.stopRunning() }
+                activeInput.simulatedAperture = Float(value).clamped(minimum, maximum)
+                if wasRunning { self.session.startRunning() }
+                self.pendingApertureUpdate = nil
+            }
+            pendingApertureUpdate = update
+            // The Windows slider sends continuous values while dragging. Coalesce them so
+            // a single release-like update restarts the AVFoundation session only once.
+            sessionQueue.asyncAfter(deadline: .now() + 0.16, execute: update)
         }
     }
 
@@ -309,6 +320,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// Camera and microphone off (the app went to the background); resume() turns them back on.
     func stop() {
         sessionQueue.async { [self] in
+            pendingApertureUpdate?.cancel()
+            pendingApertureUpdate = nil
             if session.isRunning { session.stopRunning() }
             if audioSession.isRunning { audioSession.stopRunning() }
         }
