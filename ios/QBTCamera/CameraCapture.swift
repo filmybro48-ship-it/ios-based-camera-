@@ -27,7 +27,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     var onFrame: ((CVPixelBuffer, CMTime) -> Void)?
     var onError: ((Error) -> Void)?
     /// Called on the session queue after every (re)configuration, e.g. to send capabilities to the PC.
-    var onConfigured: ((AVCaptureDevice, CameraLens) -> Void)?
+    var onConfigured: ((AVCaptureDevice, CameraLens, Bool, Bool) -> Void)?
     /// Microphone sample buffers (~20 ms each), called on the audio queue.
     var onAudio: ((CMSampleBuffer) -> Void)?
     /// Depth maps (LiDAR / TrueDepth) while depth is on, nil when it turns off. Called on the depth queue.
@@ -69,6 +69,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var orientation = VideoOrientation.auto
     private var frontFramingLandscape = false
     private var cinematicActive = false
+    private var depthActive = false
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var rotationObservation: NSKeyValueObservation?
     private var pressureObservation: NSKeyValueObservation?
@@ -230,14 +231,16 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
               let device = input?.device,
               device.deviceType == .builtInUltraWideCamera,
               supportsDynamicFrontFraming(device.activeFormat) else {
-            if let device = input?.device { onConfigured?(device, lens) }
+            if let device = input?.device {
+                onConfigured?(device, lens, depthActive, cinematicActive)
+            }
             return
         }
 
         applyDynamicFrontFraming(device: device, landscape: frontFramingLandscape) { [weak self] _ in
             guard let self else { return }
             if let activeDevice = self.input?.device {
-                self.onConfigured?(activeDevice, lens)
+                self.onConfigured?(activeDevice, lens, self.depthActive, self.cinematicActive)
             }
         }
     }
@@ -399,6 +402,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private func configure(lens: CameraLens, device: AVCaptureDevice, preset: StreamPreset, depth: Bool,
                            cinematic: Bool, cinematicFormat: AVCaptureDevice.Format? = nil) throws {
         self.lens = lens
+        self.depthActive = depth
         self.cinematicActive = cinematic
         if cinematic {
             guard #available(iOS 26.0, *), cinematicFormat != nil else {
