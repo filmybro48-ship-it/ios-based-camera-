@@ -156,7 +156,7 @@ final class VideoEncoder {
     private func makeSession(width: Int32, height: Int32) -> VTCompressionSession? {
         var session: VTCompressionSession?
         // This is a real-time webcam pipeline: require Apple's hardware encoder rather than
-        // silently falling back to software and then reporting the requested 60 fps as achieved.
+        // silently falling back to software and then reporting the requested frame rate as achieved.
         let hardwareLowLatency = [
             kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
             kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true
