@@ -13,9 +13,10 @@ HRESULT H264Decoder::Initialize(ID3D11Device* device, bool hevc) {
     RETURN_IF_FAILED(input->SetGUID(MF_MT_SUBTYPE, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264));
     RETURN_IF_FAILED(input->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
 
+    MFT_REGISTER_TYPE_INFO inputInfo{MFMediaType_Video, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264};
     IMFActivate** activations = nullptr;
     UINT32 activationCount = 0;
-    const HRESULT enumStatus = MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL, input.Get(), nullptr,
+    const HRESULT enumStatus = MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL, &inputInfo, nullptr,
                                          &activations, &activationCount);
     if (FAILED(enumStatus) || activationCount == 0) {
         if (activations) CoTaskMemFree(activations);
