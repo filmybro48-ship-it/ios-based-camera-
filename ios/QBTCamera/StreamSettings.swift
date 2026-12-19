@@ -29,20 +29,30 @@ struct StreamPreset: Equatable {
     var resolution: StreamResolution
     var fps: Int
 
-    static let frameRates = [30, 60]
+    /// Discrete rates the app can negotiate. Each camera/resolution only advertises
+    /// rates present in that device format's AVFrameRateRange.
+    static let frameRates = [24, 25, 30, 50, 60, 100, 120]
+    static let defaultFrameRates = [30, 60]
 
     var dimensions: (width: Int32, height: Int32) { resolution.dimensions }
 
-    /// H.264 bitrates that keep fine detail without overloading Wi-Fi; USB has plenty of headroom.
+    /// High-frame-rate streams need a proportionally larger target bitrate.
+    /// Adaptive bitrate control can lower this when the link cannot sustain it.
     var bitrate: Int {
-        switch (resolution, fps >= 60) {
-        case (.hd720, false): 6_000_000
-        case (.hd720, true): 9_000_000
-        case (.fullHD, false): 10_000_000
-        case (.fullHD, true): 16_000_000
-        case (.uhd4K, false): 35_000_000
-        case (.uhd4K, true): 50_000_000
+        switch resolution {
+        case .hd720:
+            fps >= 100 ? 18_000_000 : fps >= 60 ? 9_000_000 : 6_000_000
+        case .fullHD:
+            fps >= 100 ? 32_000_000 : fps >= 60 ? 16_000_000 : 10_000_000
+        case .uhd4K:
+            fps >= 100 ? 80_000_000 : fps >= 60 ? 40_000_000 : 35_000_000
         }
+    }
+
+    /// HEVC achieves comparable visual quality at a lower target rate than H.264.
+    /// Keep this as a real encoder target, not just a label in the UI.
+    func bitrate(for codec: VideoCodec) -> Int {
+        codec == .hevc ? bitrate * 65 / 100 : bitrate
     }
 }
 

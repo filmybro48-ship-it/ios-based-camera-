@@ -1,4 +1,5 @@
 import AVFoundation
+import VideoToolbox
 
 /// Applies commands from the PC to the active camera and describes the camera as JSON
 /// (capabilities after every reconfiguration, live state a few times a second).
@@ -12,6 +13,8 @@ import AVFoundation
 enum CameraControl {
     /// Zoom beyond this is too blurry to be useful for a webcam.
     static let zoomLimit: CGFloat = 15
+    // Hardware probing creates a VideoToolbox session. Do it once, not on every 250 ms state refresh.
+    private static let hardwareHEVCAvailable = supportsHardwareHEVCEncoding()
 
     /// Called on the capture session queue with the device locked for configuration.
     static func apply(_ command: [String: Any], to device: AVCaptureDevice, cinematic: Bool = false) {
@@ -68,8 +71,54 @@ enum CameraControl {
         }
     }
 
-    static func capabilities(of device: AVCaptureDevice, lens: CameraLens) -> [String: Any] {
+    private static func supportsHardwareHEVCEncoding() -> Bool {
+        var session: VTCompressionSession?
+        let specification: [String: Any] = [
+            kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true
+        ]
+        let status = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            width: 16,
+            height: 16,
+            codecType: kCMVideoCodecType_HEVC,
+            encoderSpecification: specification as CFDictionary,
+            imageBufferAttributes: nil,
+            compressedDataAllocator: nil,
+            outputCallback: nil,
+            refcon: nil,
+            compressionSessionOut: &session
+        )
+        if status == noErr, let session {
+            VTCompressionSessionInvalidate(session)
+            return true
+        }
+        return false
+    }
+
+    static func capabilities(of device: AVCaptureDevice, lens: CameraLens, preset: StreamPreset,
+                             depth: Bool = false, cinematic: Bool = false) -> [String: Any] {
         let format = device.activeFormat
+        let hevcAvailable = hardwareHEVCAvailable
+        let apertureMin: Double
+        let apertureMax: Double
+        if #available(iOS 26.0, *) {
+            apertureMin = max(2, finite(format.minSimulatedAperture))
+            apertureMax = min(16, finite(format.maxSimulatedAperture))
+        } else {
+            apertureMin = 2
+            apertureMax = 16
+        }
+        // This capability describes the compatible Standard front-camera path, not
+        // the currently active format. Keep the UI control visible in Cinematic/depth
+        // modes so the user can save a framing preference for the next Standard session.
+        let frontFramingAvailable: Bool
+        if lens == .front, let frontDevice = CameraLens.front.device {
+            frontFramingAvailable = CameraLens.frontFramingFormat(on: frontDevice, preset: preset) != nil
+        } else {
+            frontFramingAvailable = false
+        }
+        let supportedFPS = lens.supportedFrameRates(for: preset.resolution,
+                                                    depthMode: depth, cinematicMode: cinematic)
         return [
             "evt": "caps",
             "lenses": CameraLens.available.map(\.rawValue).joined(separator: ","),
@@ -86,26 +135,30 @@ enum CameraControl {
             "minZoom": finite(device.minAvailableVideoZoomFactor),
             "maxZoom": finite(maxZoom(of: device)),
             "torch": device.hasTorch,
-            "hevc": true,
-            "codecs": "h264,hevc",
+            "hevc": hevcAvailable,
+            "codecs": hevcAvailable ? "h264,hevc" : "h264",
+            "fps": preset.fps,
+            "frameRates": supportedFPS.map { String($0) }.joined(separator: ","),
+            "frontFramingAvailable": frontFramingAvailable,
+            "minSimulatedAperture": apertureMin,
+            "maxSimulatedAperture": apertureMax,
             "depthAvailable": lens.depthDevice != nil,
-            "cinematicAvailable": cinematicSupported(by: device),
-            "captureModes": captureModes(for: device, lens: lens).joined(separator: ","),
+            "cinematicAvailable": cinematicSupported(by: lens, preset: preset),
+            "captureModes": captureModes(for: lens, preset: preset).joined(separator: ","),
         ]
     }
 
-    private static func captureModes(for device: AVCaptureDevice, lens: CameraLens) -> [String] {
+    private static func captureModes(for lens: CameraLens, preset: StreamPreset) -> [String] {
         var modes = ["standard"]
         if lens.depthDevice != nil { modes.append("depth") }
-        if cinematicSupported(by: device) { modes.append("cinematic") }
+        if cinematicSupported(by: lens, preset: preset) { modes.append("cinematic") }
         return modes
     }
 
-    private static func cinematicSupported(by device: AVCaptureDevice) -> Bool {
-        if #available(iOS 26.0, *) {
-            return device.formats.contains { $0.isCinematicVideoCaptureSupported }
-        }
-        return false
+    private static func cinematicSupported(by lens: CameraLens, preset: StreamPreset) -> Bool {
+        guard #available(iOS 26.0, *) else { return false }
+        // Cinematic is a 30 fps capture mode even while the Standard preset is 60 fps.
+        return lens.cinematicSelection(for: preset) != nil
     }
 
     static func state(of device: AVCaptureDevice, lens: CameraLens) -> [String: Any] {

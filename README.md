@@ -136,6 +136,12 @@ code.
 
 Developer notes: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
+## Native front-camera framing and codec support
+
+On compatible iOS 26+ front Center Stage formats, the phone app can switch between native 9:16 and 16:9 sensor crops without rotating the handset. The control appears only when the active front-camera format reports both dynamic aspect ratios. Cinematic capture uses the supported TrueDepth / Dual Wide device and Apple's required metadata types; it is not combined with the Center Stage crop path.
+
+The Windows receiver accepts Annex-B H.264 and HEVC elementary streams. HEVC uses the Media Foundation HEVC_ES input subtype and is initialized with the negotiated frame dimensions and frame rate. HEVC playback still depends on a compatible Windows HEVC decoder being installed.
+
 ## License
 
 QBT Camera is **free for personal and commercial use as a webcam** (streams, calls, recordings).
