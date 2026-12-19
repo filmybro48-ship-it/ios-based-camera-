@@ -13,6 +13,7 @@
 #include <condition_variable>
 #include <optional>
 #include <charconv>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <string>
