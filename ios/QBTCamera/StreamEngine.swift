@@ -437,8 +437,9 @@ final class StreamEngine: ObservableObject {
 
     private func sendCapabilities() {
         let server = server
+        let currentPreset = preset
         camera.readDevice { device, lens in
-            if let json = CameraControl.encode(Self.capabilities(of: device, lens: lens, preset: self?.preset ?? StreamPreset(resolution: .fullHD, fps: 30))) {
+            if let json = CameraControl.encode(Self.capabilities(of: device, lens: lens, preset: currentPreset)) {
                 server.sendMessage(json)
             }
         }
@@ -449,6 +450,7 @@ final class StreamEngine: ObservableObject {
         thermal = ProcessInfo.processInfo.thermalState
         let server = server
         let effects = effects
+        let currentPreset = preset
         let connected = clientName != nil
         var extras: [String: Any] = [
             "audioEnabled": audioEnabled && !microphoneDenied,
@@ -470,7 +472,7 @@ final class StreamEngine: ObservableObject {
         extras.merge(Self.dictionary(of: effects.current)) { _, effect in effect }
         camera.readDevice { [weak self] device, lens in
             var state = CameraControl.state(of: device, lens: lens)
-            let ui = CameraUIState(state: state, caps: CameraControl.capabilities(of: device, lens: lens, preset: preset))
+            let ui = CameraUIState(state: state, caps: CameraControl.capabilities(of: device, lens: lens, preset: currentPreset))
             Task { @MainActor in
                 if self?.cameraState != ui { self?.cameraState = ui }
             }
