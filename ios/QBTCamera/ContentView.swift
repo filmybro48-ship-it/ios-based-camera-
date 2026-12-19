@@ -115,78 +115,91 @@ struct ContentView: View {
     }
 
     private var topRow: some View {
-        HStack(spacing: 8) {
-            Button {
-                withAnimation(Self.spring) {
-                    engine.activeTab = .stream
-                    engine.panelExpanded = true
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    QBTLogo(size: 22)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Text("\(engine.preset.resolution.title) · \(engine.preset.fps)")
-                                .font(.system(size: 12, weight: .bold))
-                                .contentTransition(.numericText())
-                            Text(engine.videoCodec.title)
-                                .font(.system(size: 8, weight: .heavy))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Palette.accent, in: Capsule())
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(Self.spring) {
+                        engine.activeTab = .stream
+                        engine.panelExpanded = true
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        QBTLogo(size: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text("\(engine.preset.resolution.title) · \(engine.preset.fps)")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .contentTransition(.numericText())
+                                Text(engine.videoCodec.title)
+                                    .font(.system(size: 8, weight: .heavy))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Palette.accent, in: Capsule())
+                            }
+                            Text(engine.effectSettings.isActive ? "Effects on" : "Rec.709 · no watermark")
+                                .font(.system(size: 9))
+                                .foregroundStyle(Palette.secondaryText)
                         }
-                        Text(engine.effectSettings.isActive ? "Effects on" : "Rec.709 · no watermark")
-                            .font(.system(size: 9))
-                            .foregroundStyle(Palette.secondaryText)
-                            .contentTransition(.opacity)
                     }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .glass(in: Capsule(), interactive: true)
                 }
-                .foregroundStyle(.white)
-                .padding(.leading, 6)
-                .padding(.trailing, 12)
-                .padding(.vertical, 6)
-                .glass(in: Capsule(), interactive: true)
-                .animation(.snappy, value: engine.preset)
-                .animation(.snappy, value: engine.effectSettings.isActive)
-            }
-            .buttonStyle(PressableStyle())
+                .buttonStyle(PressableStyle())
+                .layoutPriority(1)
 
-            Spacer(minLength: 0)
-            Picker("Capture mode", selection: $engine.captureMode) {
-                ForEach(CaptureMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
+                Spacer(minLength: 2)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        GlassIconButton(systemImage: "text.alignleft", active: engine.prompterVisible) {
+                            engine.prompterVisible.toggle()
+                        }
+                        GlassIconButton(systemImage: "grid", active: showGrid) {
+                            withAnimation(.easeInOut(duration: 0.25)) { showGrid.toggle() }
+                        }
+                        if engine.cameraState.hasTorch {
+                            let torchOn = engine.cameraState.torch > 0
+                            let torchBlocked = !engine.cameraState.torchAvailable && !torchOn
+                            GlassIconButton(systemImage: torchOn ? "flashlight.on.fill" : torchBlocked ? "flashlight.slash" : "flashlight.off.fill",
+                                            active: torchOn) {
+                                if torchBlocked {
+                                    engine.showNotice("Torch unavailable: the iPhone is too warm. Let it cool down.")
+                                } else {
+                                    engine.perform(["cmd": "torch", "value": torchOn ? 0.0 : 0.5])
+                                }
+                            }
+                            .opacity(torchBlocked ? 0.55 : 1)
+                        }
+                        GlassIconButton(systemImage: "moon.fill") { setBlackout(true) }
+                    }
+                    .padding(.vertical, 2)
                 }
+                .frame(maxWidth: 190)
             }
-            .pickerStyle(.segmented)
-            .frame(width: 190)
-            .labelsHidden()
-            Picker("Video codec", selection: $engine.videoCodec) {
-                ForEach(VideoCodec.allCases, id: \.self) { codec in Text(codec.title).tag(codec) }
-            }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            GlassIconButton(systemImage: "text.alignleft", active: engine.prompterVisible) {
-                engine.prompterVisible.toggle()
-            }
-            GlassIconButton(systemImage: "grid", active: showGrid) {
-                withAnimation(.easeInOut(duration: 0.25)) { showGrid.toggle() }
-            }
-            if engine.cameraState.hasTorch {
-                let torchOn = engine.cameraState.torch > 0
-                let torchBlocked = !engine.cameraState.torchAvailable && !torchOn
-                GlassIconButton(systemImage: torchOn ? "flashlight.on.fill" : torchBlocked ? "flashlight.slash" : "flashlight.off.fill",
-                                active: torchOn) {
-                    if torchBlocked {
-                        engine.showNotice("Torch unavailable: the iPhone is too warm. Let it cool down.")
-                    } else {
-                        engine.perform(["cmd": "torch", "value": torchOn ? 0.0 : 0.5])
+
+            HStack(spacing: 8) {
+                Picker("Capture mode", selection: $engine.captureMode) {
+                    ForEach(CaptureMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
                     }
                 }
-                .opacity(torchBlocked ? 0.55 : 1)
-                .transition(.scale.combined(with: .opacity))
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+
+                Picker("Video codec", selection: $engine.videoCodec) {
+                    ForEach(VideoCodec.allCases, id: \.self) { codec in
+                        Text(codec.title).tag(codec)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
             }
-            GlassIconButton(systemImage: "moon.fill") { setBlackout(true) }
         }
+        .frame(maxWidth: .infinity)
         .animation(Self.spring, value: engine.cameraState.hasTorch)
     }
 
