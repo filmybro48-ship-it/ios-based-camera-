@@ -52,6 +52,7 @@ final class StreamEngine: ObservableObject {
             guard videoCodec != oldValue else { return }
             defaults.set(videoCodec.rawValue, forKey: Keys.codec)
             applyCameraSettings()
+            refreshState()
         }
     }
     @Published var orientation: VideoOrientation {
