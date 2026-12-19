@@ -120,7 +120,7 @@ enum CameraControl {
         // has no dynamic front framing and is handled as a saved preference by the engine.
         let frontFramingAvailable: Bool
         if lens == .front {
-            if cinematic, #available(iOS 26.0, *),
+            if #available(iOS 26.0, *), cinematic,
                let selection = lens.cinematicSelection(for: preset) {
                 let ratios = selection.format.supportedDynamicAspectRatios
                 frontFramingAvailable = selection.device.deviceType == .builtInUltraWideCamera
