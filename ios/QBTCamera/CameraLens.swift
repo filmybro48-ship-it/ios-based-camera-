@@ -29,16 +29,19 @@ enum CameraLens: String, CaseIterable, Identifiable {
 
     var device: AVCaptureDevice? {
         switch self {
-        case .ultraWide: AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
-        case .wide: AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
-        case .telephoto: AVCaptureDevice.default(.builtInTelephotoCamera, for: .video, position: .back)
+        case .ultraWide:
+            return AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
+        case .wide:
+            return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+        case .telephoto:
+            return AVCaptureDevice.default(.builtInTelephotoCamera, for: .video, position: .back)
         case .front:
-            // iPhone 17 front Center Stage camera is exposed as builtInUltraWideCamera.
-            // Fall back to the traditional wide-angle front camera on older devices.
+            // Prefer iPhone 17's Center Stage front sensor; fall back on older phones.
             let discovery = AVCaptureDevice.DiscoverySession(
                 deviceTypes: [.builtInUltraWideCamera, .builtInWideAngleCamera],
                 mediaType: .video, position: .front)
-            return discovery.devices.first ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+            return discovery.devices.first
+                ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
         }
     }
 
