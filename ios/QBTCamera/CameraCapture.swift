@@ -231,8 +231,18 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                         completion?(false)
                         return
                     }
+                    guard device.dynamicAspectRatio == ratio else {
+                        self.onError?(CaptureError.cameraUnavailable)
+                        completion?(false)
+                        return
+                    }
                     self.frontFramingLandscape = landscape
-                    self.applyRotation(self.orientation.fixedAngle ?? 0)
+                    // Dynamic aspect ratio changes the crop, not the phone's physical
+                    // orientation. Preserve the live horizon angle when orientation is Auto.
+                    let angle = self.orientation.fixedAngle
+                        ?? self.rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
+                        ?? 0
+                    self.applyRotation(angle)
                     completion?(true)
                 }
             }
