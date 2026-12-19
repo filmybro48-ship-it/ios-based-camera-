@@ -72,6 +72,7 @@ enum : int {
     kProcessingBase = 190,
     kBackdropImage = 200, kLutLoad, kLutStrength, kLutRemove, kPrompterEdit,
     kCaptureModeBase = 220, kCodecBase = 230,
+    kFrontPortrait = 240, kFrontLandscape, kZoomPresetBase = 250,
     // Animation slots that aren't widgets.
     kTabIndicatorX = 5000, kLensIndicatorX, kLensIndicatorWidth, kScroll, kThemeBlend,
 };
@@ -877,15 +878,42 @@ float StudioUi::CameraTab(float x, float y, float width) {
     }
     {
         const bool torchBlocked = connected_ && hasTorch_ && !torchAvailable_ && torch_ < 0.01;
-        const Rect group = Platter(x, y, width, kSliderRow * 2 + (torchBlocked ? 24 : 0), L"Zoom & torch");
+        const Rect group = Platter(x, y, width, kSliderRow * 2 + kChipHeight + 14 + (torchBlocked ? 24 : 0), L"Zoom & torch");
         float row = SliderRow(kZoom, ix, group.top, iw, L"Zoom", WideFormat(L"%.1f×", ZoomAt(zoom_)), zoom_, connected_, changed);
         if (changed) Queue(Group::Zoom, Format(R"({"cmd":"zoom","value":%.3f})", ZoomAt(zoom_)));
+        const float zoomChipWidth = (iw - 16) / 3;
+        const double zoomStops[3] = {1.0, 2.0, 3.0};
+        for (int i = 0; i < 3; ++i) {
+            const float left = ix + i * (zoomChipWidth + 8);
+            const bool available = zoomStops[i] >= minZoom_ && zoomStops[i] <= maxZoom_;
+            if (Chip(kZoomPresetBase + i, {left, row, left + zoomChipWidth, row + kChipHeight},
+                     WideFormat(L"%.0f×", zoomStops[i]), std::abs(ZoomAt(zoom_) - zoomStops[i]) < 0.12,
+                     connected_ && available)) {
+                Queue(Group::Zoom, Format(R"({"cmd":"zoom","value":%.1f})", zoomStops[i]));
+            }
+        }
+        row += kChipHeight + 14;
         row = SliderRow(kTorch, ix, row, iw, L"Torch", torch_ < 0.01 ? std::wstring(L"off") : WideFormat(L"%.0f %%", torch_ * 100),
                         torch_, connected_ && hasTorch_ && !torchBlocked, changed);
         if (changed) Queue(Group::Torch, Format(R"({"cmd":"torch","value":%.2f})", torch_));
         if (torchBlocked)
             Text(L"The iPhone is too warm — iOS won't turn the torch on for now", {ix, row - 6, ix + iw, row + 16}, smallFormat_.Get(),
                  kAmber);
+        y = group.bottom;
+    }
+    if (lens_ == "front" && frontFramingAvailable_) {
+        const Rect group = Platter(x, y, width, kChipHeight + 28, L"Front framing");
+        const float half = (iw - 8) / 2;
+        if (Chip(kFrontPortrait, {ix, group.top + 14, ix + half, group.top + 14 + kChipHeight},
+                 L"Portrait", !frontFramingLandscape_, connected_)) {
+            frontFramingLandscape_ = false;
+            Queue(Group::Framing, R"({"cmd":"frontFraming","landscape":false})");
+        }
+        if (Chip(kFrontLandscape, {ix + half + 8, group.top + 14, ix + iw, group.top + 14 + kChipHeight},
+                 L"Landscape", frontFramingLandscape_, connected_)) {
+            frontFramingLandscape_ = true;
+            Queue(Group::Framing, R"({"cmd":"frontFraming","landscape":true})");
+        }
         y = group.bottom;
     }
     return y;
@@ -1605,6 +1633,7 @@ void StudioUi::OnCapabilities(const JsonObject& caps) {
     depthSensor_ = caps.String("depth");
     depthAvailable_ = caps.Bool("depthAvailable");
     cinematicAvailable_ = caps.Bool("cinematicAvailable");
+    frontFramingAvailable_ = caps.Bool("frontFramingAvailable");
     hevcAvailable_ = caps.Bool("hevc");
     // Background effects run on the iPhone by default: tell it once when it connects,
     // without marking Group::Effects as touched so OnState still adopts the phone's active effects.
@@ -1646,6 +1675,9 @@ void StudioUi::OnState(const JsonObject& state) {
         focus_ = std::clamp(state.Number("lensPosition"), 0.0, 1.0);
     }
     if (!RecentlyTouched(Group::Zoom)) zoom_ = ZoomT(state.Number("zoom", 1));
+    if (!RecentlyTouched(Group::Framing)) frontFramingLandscape_ = state.Bool("frontFramingLandscape", false);
+    captureFPS_ = state.Number("captureFPS");
+    captureDroppedFrames_ = static_cast<int>(state.Number("captureDroppedFrames"));
     if (!RecentlyTouched(Group::Torch)) torch_ = std::clamp(state.Number("torch"), 0.0, 1.0);
     torchAvailable_ = state.Bool("torchAvailable", true);
     if (!RecentlyTouched(Group::Effects) && state.Has("blur")) {
