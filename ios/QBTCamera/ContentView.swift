@@ -159,6 +159,11 @@ struct ContentView: View {
             .pickerStyle(.segmented)
             .frame(width: 142)
             .labelsHidden()
+            Picker("Video codec", selection: $engine.videoCodec) {
+                ForEach(VideoCodec.allCases, id: \.self) { codec in Text(codec.title).tag(codec) }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
             GlassIconButton(systemImage: "text.alignleft", active: engine.prompterVisible) {
                 engine.prompterVisible.toggle()
             }
