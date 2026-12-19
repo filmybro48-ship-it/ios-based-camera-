@@ -115,9 +115,9 @@ enum CameraControl {
             apertureMin = 2
             apertureMax = 2
         }
-        // This capability describes the compatible Standard front-camera path, not
-        // the currently active format. Keep the UI control visible in Cinematic/depth
-        // modes so the user can save a framing preference for the next Standard session.
+        // For Standard mode, check the dedicated Center Stage format. For Cinematic,
+        // check the exact Cinematic device/format selected for this capture graph. Depth
+        // has no dynamic front framing and is handled as a saved preference by the engine.
         let frontFramingAvailable: Bool
         if lens == .front {
             if cinematic, #available(iOS 26.0, *),
