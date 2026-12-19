@@ -379,8 +379,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         trackRotation(of: device)
     }
 
-    @available(iOS 26.0, *)
     private func setFrontCenterStageForCinematic(_ enabled: Bool) {
+        guard #available(iOS 26.0, *) else { return }
         if enabled {
             if previousCenterStageEnabled == nil {
                 previousCenterStageEnabled = AVCaptureDevice.isCenterStageEnabled
