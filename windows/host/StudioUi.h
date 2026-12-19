@@ -260,6 +260,7 @@ private:
     std::string captureMode_ = "depth", codec_ = "h264";
     bool depthAvailable_ = false, cinematicAvailable_ = false, hevcAvailable_ = false;
     int fps_ = 0;
+    std::vector<int> frameRates_{30, 60};
     bool blackout_ = false, prompterVisible_ = false, prompterPlaying_ = true;
     double prompterSpeed_ = 0.25; // 1…5 mapped to 0…1
     std::string thermal_;
