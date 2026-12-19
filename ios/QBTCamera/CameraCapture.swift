@@ -122,7 +122,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     /// Runs `body` on the session queue with the active device locked for configuration.
-    func withDevice(_ body: @escaping (AVCaptureDevice) -> Void) {
+    func withDevice(_ body: @escaping (AVCaptureDevice, Bool) -> Void) {
         sessionQueue.async { [self] in
             guard let device = input?.device else { return }
             do {
@@ -131,7 +131,13 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 onError?(error)
                 return
             }
-            body(device)
+            let cinematic: Bool
+            if #available(iOS 26.0, *), let activeInput = input {
+                cinematic = activeInput.isCinematicVideoCaptureEnabled
+            } else {
+                cinematic = false
+            }
+            body(device, cinematic)
             device.unlockForConfiguration()
         }
     }
