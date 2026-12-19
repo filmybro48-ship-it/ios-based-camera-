@@ -719,9 +719,9 @@ void StudioUi::DrawControlStrip(Rect area) {
         const Rect framingRect{x, rowTop, x + 108, rowBottom};
         if (Chip(kFramingQuick, framingRect, frontFramingLandscape_ ? L"Landscape" : L"Portrait",
                  true, connected_)) {
-            frontFramingLandscape_ = !frontFramingLandscape_;
+            const bool requestedLandscape = !frontFramingLandscape_;
             Queue(Group::Framing, Format(R"({"cmd":"frontFraming","landscape":%s})",
-                                         frontFramingLandscape_ ? "true" : "false"));
+                                         requestedLandscape ? "true" : "false"));
         }
         x += 116;
     }
@@ -920,12 +920,10 @@ float StudioUi::CameraTab(float x, float y, float width) {
         const float half = (iw - 8) / 2;
         if (Chip(kFrontPortrait, {ix, group.top + 14, ix + half, group.top + 14 + kChipHeight},
                  L"Portrait", !frontFramingLandscape_, connected_)) {
-            frontFramingLandscape_ = false;
             Queue(Group::Framing, R"({"cmd":"frontFraming","landscape":false})");
         }
         if (Chip(kFrontLandscape, {ix + half + 8, group.top + 14, ix + iw, group.top + 14 + kChipHeight},
                  L"Landscape", frontFramingLandscape_, connected_)) {
-            frontFramingLandscape_ = true;
             Queue(Group::Framing, R"({"cmd":"frontFraming","landscape":true})");
         }
         y = group.bottom;
@@ -1689,7 +1687,7 @@ void StudioUi::OnState(const JsonObject& state) {
         focus_ = std::clamp(state.Number("lensPosition"), 0.0, 1.0);
     }
     if (!RecentlyTouched(Group::Zoom)) zoom_ = ZoomT(state.Number("zoom", 1));
-    if (!RecentlyTouched(Group::Framing)) frontFramingLandscape_ = state.Bool("frontFramingLandscape", false);
+    frontFramingLandscape_ = state.Bool("frontFramingLandscape", false);
     captureFPS_ = state.Number("captureFPS");
     captureDroppedFrames_ = static_cast<int>(state.Number("captureDroppedFrames"));
     encodedFPS_ = state.Number("encodedFPS");
