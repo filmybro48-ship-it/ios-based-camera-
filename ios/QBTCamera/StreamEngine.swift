@@ -53,6 +53,7 @@ final class StreamEngine: ObservableObject {
         didSet {
             guard videoCodec != oldValue else { return }
             defaults.set(videoCodec.rawValue, forKey: Keys.codec)
+            sendCodecState()
             applyCameraSettings()
             refreshState()
         }
@@ -153,7 +154,7 @@ final class StreamEngine: ObservableObject {
         orientation = defaults.string(forKey: Keys.orientation).flatMap(VideoOrientation.init(rawValue:)) ?? .auto
         videoCodec = defaults.string(forKey: Keys.codec).flatMap(VideoCodec.init(rawValue:)) ?? .h264
         let savedCaptureMode = defaults.string(forKey: Keys.captureMode).flatMap(CaptureMode.init(rawValue:))
-        captureMode = savedCaptureMode ?? (defaults.bool(forKey: Keys.cinematic) ? .cinematic : .depth)
+        captureMode = savedCaptureMode ?? (defaults.bool(forKey: Keys.cinematic) ? .cinematic : .standard)
         audioEnabled = defaults.object(forKey: Keys.audio) as? Bool ?? true
         prompterText = defaults.string(forKey: Keys.prompterText)
             ?? "Hi! This is the QBT Camera teleprompter. The text scrolls right next to the lens — read it while looking straight into the camera. Tap the pencil to edit it."
@@ -165,7 +166,7 @@ final class StreamEngine: ObservableObject {
         }
 
         Self.connectPipeline(camera: camera, effects: effects, preview: preview, encoder: encoder, auxEncoder: auxEncoder,
-                             server: server)
+                             server: server, preset: { [weak self] in self?.preset ?? StreamPreset(resolution: .fullHD, fps: 30) })
         Self.connectAudio(camera: camera, resampler: resampler, meter: audioMeter, server: server)
         server.onClientChanged = { [weak self] name in
             Task { @MainActor in
@@ -183,7 +184,8 @@ final class StreamEngine: ObservableObject {
 
     /// Nonisolated so these per-frame closures are not tied to the main actor.
     private nonisolated static func connectPipeline(camera: CameraCapture, effects: VideoEffects, preview: PreviewSink,
-                                                   encoder: VideoEncoder, auxEncoder: VideoEncoder, server: StreamServer) {
+                                                   encoder: VideoEncoder, auxEncoder: VideoEncoder, server: StreamServer,
+                                                   preset: @escaping () -> StreamPreset) {
         effects.onAuxFrame = { buffer, pts in
             if server.hasClient { auxEncoder.encode(buffer, pts: pts) }
         }
@@ -212,7 +214,7 @@ final class StreamEngine: ObservableObject {
         camera.onDepth = { depth in effects.updateDepth(depth) }
         camera.onFaces = { faces in effects.updateFaces(faces) }
         camera.onConfigured = { device, lens in
-            if let json = CameraControl.encode(capabilities(of: device, lens: lens)) {
+            if let json = CameraControl.encode(capabilities(of: device, lens: lens, preset: preset())) {
                 server.sendMessage(json)
             }
         }
@@ -229,8 +231,8 @@ final class StreamEngine: ObservableObject {
         }
     }
 
-    private nonisolated static func capabilities(of device: AVCaptureDevice, lens: CameraLens) -> [String: Any] {
-        var caps = CameraControl.capabilities(of: device, lens: lens)
+    private nonisolated static func capabilities(of device: AVCaptureDevice, lens: CameraLens, preset: StreamPreset) -> [String: Any] {
+        var caps = CameraControl.capabilities(of: device, lens: lens, preset: preset)
         caps["filters"] = ColorFilter.allCases.map(\.rawValue).joined(separator: ",")
         caps["microphone"] = AVCaptureDevice.default(for: .audio) != nil
         caps["teleTitle"] = CameraLens.telephoto.title
@@ -357,6 +359,9 @@ final class StreamEngine: ObservableObject {
             if let value = (command["value"] as? String).flatMap(VideoCodec.init(rawValue:)) {
                 videoCodec = value
             }
+        case "keyframe":
+            encoder.requestKeyframe()
+            auxEncoder.requestKeyframe()
         case "preset":
             var updated = preset
             if let resolution = (command["resolution"] as? String).flatMap(StreamResolution.init(rawValue:)) {
@@ -390,6 +395,11 @@ final class StreamEngine: ObservableObject {
     /// Chroma key: look at the screen color again (after the light changed, or a new backdrop).
     func resampleKeyColor() {
         effects.resampleKeyColor()
+    }
+
+    private func sendCodecState() {
+        guard let data = CameraControl.encode(["evt": "state", "codec": videoCodec.rawValue]) else { return }
+        server.sendMessage(data)
     }
 
     private func applyCameraSettings() {
@@ -428,7 +438,7 @@ final class StreamEngine: ObservableObject {
     private func sendCapabilities() {
         let server = server
         camera.readDevice { device, lens in
-            if let json = CameraControl.encode(Self.capabilities(of: device, lens: lens)) {
+            if let json = CameraControl.encode(Self.capabilities(of: device, lens: lens, preset: self?.preset ?? StreamPreset(resolution: .fullHD, fps: 30))) {
                 server.sendMessage(json)
             }
         }
@@ -460,7 +470,7 @@ final class StreamEngine: ObservableObject {
         extras.merge(Self.dictionary(of: effects.current)) { _, effect in effect }
         camera.readDevice { [weak self] device, lens in
             var state = CameraControl.state(of: device, lens: lens)
-            let ui = CameraUIState(state: state, caps: CameraControl.capabilities(of: device, lens: lens))
+            let ui = CameraUIState(state: state, caps: CameraControl.capabilities(of: device, lens: lens, preset: preset))
             Task { @MainActor in
                 if self?.cameraState != ui { self?.cameraState = ui }
             }
