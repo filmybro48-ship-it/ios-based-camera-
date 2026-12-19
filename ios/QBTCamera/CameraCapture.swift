@@ -1,0 +1,450 @@
+import AVFoundation
+
+enum CaptureError: LocalizedError {
+    case cameraUnavailable
+    case cannotAddInput
+    case cannotAddOutput
+    case cinematicUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .cameraUnavailable: "Camera unavailable."
+        case .cannotAddInput, .cannotAddOutput: "Couldn't set up the camera."
+        case .cinematicUnavailable: "Native Cinematic capture isn't supported by this camera or format."
+        }
+    }
+}
+
+/// Owns the AVCaptureSession and hands raw NV12 frames to `onFrame` with no extra copies,
+/// and (when enabled) microphone audio to `onAudio`.
+final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate,
+    AVCaptureDepthDataOutputDelegate, AVCaptureMetadataOutputObjectsDelegate {
+    let session = AVCaptureSession()
+
+    /// Called on the video queue for every captured frame.
+    var onFrame: ((CVPixelBuffer, CMTime) -> Void)?
+    var onError: ((Error) -> Void)?
+    /// Called on the session queue after every (re)configuration, e.g. to send capabilities to the PC.
+    var onConfigured: ((AVCaptureDevice, CameraLens) -> Void)?
+    /// Microphone sample buffers (~20 ms each), called on the audio queue.
+    var onAudio: ((CMSampleBuffer) -> Void)?
+    /// Depth maps (LiDAR / TrueDepth) while depth is on, nil when it turns off. Called on the depth queue.
+    var onDepth: ((AVDepthData?) -> Void)?
+    /// Hardware ISP face rectangles (normalized 0…1, bottom-left origin) on the video queue, or nil if ISP face detection is inactive.
+    var onFaces: (([CGRect]?) -> Void)?
+
+    private let sessionQueue = DispatchQueue(label: "qbt.camera.session")
+    private let videoQueue = DispatchQueue(label: "qbt.camera.video", qos: .userInteractive)
+    private let output = AVCaptureVideoDataOutput()
+    private let metadataOutput = AVCaptureMetadataOutput()
+    private var videoSize = CGSize.zero
+    private var input: AVCaptureDeviceInput?
+    private let depthOutput = AVCaptureDepthDataOutput()
+    private let depthQueue = DispatchQueue(label: "qbt.camera.depth", qos: .userInteractive)
+    private let audioQueue = DispatchQueue(label: "qbt.camera.audio", qos: .userInteractive)
+    // The microphone has its own session: iOS stops the camera session when the app goes to the
+    // background, while an audio-only session keeps running there (background audio mode).
+    private let audioSession = AVCaptureSession()
+    private let audioOutput = AVCaptureAudioDataOutput()
+    private var audioInput: AVCaptureDeviceInput?
+    private var lens = CameraLens.wide
+    private var orientation = VideoOrientation.auto
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var rotationObservation: NSKeyValueObservation?
+    private var pressureObservation: NSKeyValueObservation?
+    /// Frame rate the preset asks for; lowered while the iPhone is under thermal pressure.
+    private var presetFPS = 30
+    private let frameClock = NSLock()
+    private var lastFrameTime = CACurrentMediaTime()
+    private var lastRestart = 0.0
+
+    override init() {
+        super.init()
+        output.alwaysDiscardsLateVideoFrames = true
+        // Native format of the sensor and the hardware encoder: no conversion anywhere.
+        output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        output.setSampleBufferDelegate(self, queue: videoQueue)
+        // Only the microphone session may own the app's audio session (it keeps running in the background).
+        session.automaticallyConfiguresApplicationAudioSession = false
+        NotificationCenter.default.addObserver(self, selector: #selector(sessionRuntimeError),
+                                               name: AVCaptureSession.runtimeErrorNotification, object: session)
+        // A phone call, Siri or another app taking the camera interrupts the session; when that's over,
+        // pick up again instead of staying frozen.
+        NotificationCenter.default.addObserver(self, selector: #selector(sessionInterruptionEnded),
+                                               name: AVCaptureSession.interruptionEndedNotification, object: session)
+    }
+
+    /// Applies camera/quality/orientation and starts the session; safe to call again to reconfigure.
+    /// `depth`: use the LiDAR / TrueDepth version of the lens when the format allows it.
+    func start(lens: CameraLens, preset: StreamPreset, orientation: VideoOrientation, depth: Bool = false, cinematic: Bool = false) {
+        sessionQueue.async { [self] in
+            self.orientation = orientation
+            do {
+                try configure(lens: lens, preset: preset, depth: depth && !cinematic, cinematic: cinematic)
+            } catch {
+                onError?(error)
+                return
+            }
+            if !session.isRunning { session.startRunning() }
+            if let device = input?.device { onConfigured?(device, lens) }
+        }
+    }
+
+    /// Adds or removes the microphone. Microphone permission must already be granted.
+    func setAudioEnabled(_ enabled: Bool) {
+        sessionQueue.async { [self] in
+            if enabled {
+                if audioInput == nil {
+                    audioSession.beginConfiguration()
+                    if let microphone = AVCaptureDevice.default(for: .audio),
+                       let newInput = try? AVCaptureDeviceInput(device: microphone),
+                       audioSession.canAddInput(newInput) {
+                        audioSession.addInput(newInput)
+                        audioInput = newInput
+                    }
+                    if !audioSession.outputs.contains(audioOutput), audioSession.canAddOutput(audioOutput) {
+                        audioOutput.setSampleBufferDelegate(self, queue: audioQueue)
+                        audioSession.addOutput(audioOutput)
+                    }
+                    audioSession.commitConfiguration()
+                }
+                if audioInput != nil, !audioSession.isRunning { audioSession.startRunning() }
+            } else {
+                if audioSession.isRunning { audioSession.stopRunning() }
+                if let audioInput {
+                    audioSession.beginConfiguration()
+                    audioSession.removeInput(audioInput)
+                    audioSession.commitConfiguration()
+                    self.audioInput = nil
+                }
+            }
+        }
+    }
+
+    /// Runs `body` on the session queue with the active device locked for configuration.
+    func withDevice(_ body: @escaping (AVCaptureDevice, Bool) -> Void) {
+        sessionQueue.async { [self] in
+            guard let device = input?.device else { return }
+            do {
+                try device.lockForConfiguration()
+            } catch {
+                onError?(error)
+                return
+            }
+            let cinematic: Bool
+            if #available(iOS 26.0, *), let activeInput = input {
+                cinematic = activeInput.isCinematicVideoCaptureEnabled
+            } else {
+                cinematic = false
+            }
+            body(device, cinematic)
+            device.unlockForConfiguration()
+        }
+    }
+
+    /// Runs `body` on the session queue with the active device (read-only access).
+    func readDevice(_ body: @escaping (AVCaptureDevice, CameraLens) -> Void) {
+        sessionQueue.async { [self] in
+            guard let device = input?.device else { return }
+            body(device, lens)
+        }
+    }
+
+    func setOrientation(_ orientation: VideoOrientation) {
+        sessionQueue.async { [self] in
+            self.orientation = orientation
+            applyRotation(orientation.fixedAngle ?? rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? 0)
+        }
+    }
+
+    /// Camera and microphone off (the app went to the background); resume() turns them back on.
+    func stop() {
+        sessionQueue.async { [self] in
+            if session.isRunning { session.stopRunning() }
+            if audioSession.isRunning { audioSession.stopRunning() }
+        }
+    }
+
+    func resume() {
+        sessionQueue.async { [self] in
+            if !session.isRunning && input != nil { session.startRunning() }
+            if !audioSession.isRunning && audioInput != nil { audioSession.startRunning() }
+        }
+    }
+
+    @objc private func sessionInterruptionEnded() {
+        sessionQueue.async { [self] in
+            if !session.isRunning && input != nil { session.startRunning() }
+        }
+    }
+
+    /// Called about once a second while streaming: if no frame arrived for a while although the camera
+    /// should be running (thermal shutdown, a stuck session), restart it.
+    func ensureRunning() {
+        sessionQueue.async { [self] in
+            guard input != nil, !session.isInterrupted else { return }
+            let now = CACurrentMediaTime()
+            let silent = now - frameClock.withLock { lastFrameTime }
+            guard !session.isRunning || silent > 3, now - lastRestart > 5 else { return }
+            lastRestart = now
+            print("QBT: camera silent for \(Int(silent)) s, restarting")
+            if session.isRunning { session.stopRunning() }
+            session.startRunning()
+            frameClock.withLock { lastFrameTime = now }
+        }
+    }
+
+    /// Hot iPhone: drop the frame rate before iOS has to stop the camera ("system pressure").
+    private func applyPressure(_ device: AVCaptureDevice) {
+        let level = device.systemPressureState.level
+        let fps: Int
+        switch level {
+        case .critical, .shutdown: fps = min(presetFPS, 15)
+        case .serious: fps = min(presetFPS, 20)
+        default: fps = presetFPS
+        }
+        guard device.activeFormat.videoSupportedFrameRateRanges.contains(where: {
+            $0.minFrameRate <= Double(fps) && Double(fps) <= $0.maxFrameRate
+        }), (try? device.lockForConfiguration()) != nil else { return }
+        let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
+        device.activeVideoMinFrameDuration = duration
+        device.activeVideoMaxFrameDuration = duration
+        device.unlockForConfiguration()
+        print("QBT: system pressure \(level.rawValue), \(fps) fps")
+    }
+
+    @objc private func sessionRuntimeError() {
+        sessionQueue.asyncAfter(deadline: .now() + 0.5) { [self] in
+            if !session.isRunning { session.startRunning() }
+        }
+    }
+
+    private func configure(lens: CameraLens, preset: StreamPreset, depth: Bool, cinematic: Bool) throws {
+        // Depth devices only have depth in some formats (often not 4K): fall back to the plain lens.
+        if !cinematic, depth, let depthDevice = lens.depthDevice, depthDevice.formats.contains(where: { Self.matches($0, preset, depth: true) }) {
+            try configure(lens: lens, device: depthDevice, preset: preset, depth: true, cinematic: false)
+        } else {
+            let selectedDevice: AVCaptureDevice?
+            if cinematic {
+                if #available(iOS 26.0, *) {
+                    switch lens {
+                    case .wide:
+                        selectedDevice = AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back) ?? lens.device
+                    case .front:
+                        selectedDevice = AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) ?? lens.device
+                    default:
+                        selectedDevice = lens.device
+                    }
+                } else {
+                    selectedDevice = lens.device
+                }
+            } else {
+                selectedDevice = lens.device
+            }
+            guard let device = selectedDevice else { throw CaptureError.cameraUnavailable }
+            try configure(lens: lens, device: device, preset: preset, depth: false, cinematic: cinematic)
+        }
+    }
+
+    private func configure(lens: CameraLens, device: AVCaptureDevice, preset: StreamPreset, depth: Bool, cinematic: Bool) throws {
+        self.lens = lens
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+
+        session.sessionPreset = .inputPriority // we pick activeFormat ourselves
+        if let input {
+            session.removeInput(input)
+            self.input = nil
+        }
+        let newInput = try AVCaptureDeviceInput(device: device)
+        guard session.canAddInput(newInput) else { throw CaptureError.cannotAddInput }
+        session.addInput(newInput)
+        input = newInput
+
+        if !session.outputs.contains(output) {
+            guard session.canAddOutput(output) else { throw CaptureError.cannotAddOutput }
+            session.addOutput(output)
+        }
+        if !session.outputs.contains(metadataOutput), session.canAddOutput(metadataOutput) {
+            session.addOutput(metadataOutput)
+            metadataOutput.setMetadataObjectsDelegate(self, queue: videoQueue)
+        }
+        if depth {
+            if !session.outputs.contains(depthOutput), session.canAddOutput(depthOutput) {
+                session.addOutput(depthOutput)
+                depthOutput.isFilteringEnabled = true // hole-filled, temporally smoothed depth
+                depthOutput.alwaysDiscardsLateDepthData = true
+                depthOutput.setDelegate(self, callbackQueue: depthQueue)
+            }
+        } else if session.outputs.contains(depthOutput) {
+            session.removeOutput(depthOutput)
+            depthQueue.async { [weak self] in self?.onDepth?(nil) }
+        }
+        try applyFormat(preset, to: device, depth: depth, cinematic: cinematic)
+        if cinematic {
+            guard #available(iOS 26.0, *), let input, input.isCinematicVideoCaptureSupported else {
+                throw CaptureError.cinematicUnavailable
+            }
+            input.isCinematicVideoCaptureEnabled = true
+            input.simulatedAperture = device.activeFormat.defaultSimulatedAperture
+        }
+        presetFPS = preset.fps
+        pressureObservation = device.observe(\.systemPressureState, options: [.new]) { [weak self] device, _ in
+            self?.sessionQueue.async { self?.applyPressure(device) }
+        }
+
+        if let connection = output.connection(with: .video) {
+            // Stabilization buffers 1–3 frames: bad for latency.
+            if connection.isVideoStabilizationSupported { connection.preferredVideoStabilizationMode = .off }
+            // Call apps mirror the self-view themselves; mirroring here would flip text for everyone else.
+            if connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = false
+            }
+        }
+        if session.outputs.contains(metadataOutput), metadataOutput.availableMetadataObjectTypes.contains(.face) {
+            metadataOutput.metadataObjectTypes = [.face]
+            videoQueue.async { [weak self] in self?.onFaces?([]) }
+        } else {
+            if session.outputs.contains(metadataOutput) {
+                metadataOutput.metadataObjectTypes = []
+            }
+            videoQueue.async { [weak self] in self?.onFaces?(nil) }
+        }
+        trackRotation(of: device)
+    }
+
+    private static func matches(_ format: AVCaptureDevice.Format, _ preset: StreamPreset, depth: Bool) -> Bool {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        let (width, height) = preset.dimensions
+        let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+        // Depth formats are often full-range only; effects convert everything to video range anyway.
+        let pixelFormatOK = subtype == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || (depth && subtype == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        // LiDAR only delivers depth with 4:3 formats: take the 4:3 one of the same width, the effects
+        // crop it back to 16:9 on the GPU.
+        let sizeOK = dimensions.width == width
+            && (dimensions.height == height || (depth && dimensions.height == width * 3 / 4))
+        return sizeOK && pixelFormatOK && (!depth || !format.supportedDepthDataFormats.isEmpty)
+    }
+
+    private func applyFormat(_ preset: StreamPreset, to device: AVCaptureDevice, depth: Bool, cinematic: Bool) throws {
+        let candidates = device.formats.filter { format in
+            Self.matches(format, preset, depth: depth) && (!cinematic || {
+                if #available(iOS 26.0, *) { return format.isCinematicVideoCaptureSupported }
+                return false
+            }())
+        }
+        if cinematic && candidates.isEmpty { throw CaptureError.cinematicUnavailable }
+        // Prefer the exact 16:9 size; a 4:3 depth format only when that's all there is.
+        let (_, height) = preset.dimensions
+        let ordered = candidates.sorted {
+            (CMVideoFormatDescriptionGetDimensions($0.formatDescription).height == height ? 0 : 1)
+                < (CMVideoFormatDescriptionGetDimensions($1.formatDescription).height == height ? 0 : 1)
+        }
+        guard let format = ordered.first(where: { $0.supports(fps: preset.fps) }) ?? ordered.first else { return }
+        let fps = format.supports(fps: preset.fps) ? preset.fps : 30
+
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        device.activeFormat = format
+        if format.supports(fps: fps) {
+            // Fixed frame rate: auto exposure must not stretch frames in low light.
+            let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
+            device.activeVideoMinFrameDuration = duration
+            device.activeVideoMaxFrameDuration = duration
+        }
+        if format.isVideoHDRSupported {
+            device.automaticallyAdjustsVideoHDREnabled = false
+            device.isVideoHDREnabled = false
+        }
+        if depth {
+            // Largest float depth map the format offers (LiDAR ~320x240, TrueDepth ~640x480).
+            let depthFormats = format.supportedDepthDataFormats.filter {
+                let type = CMFormatDescriptionGetMediaSubType($0.formatDescription)
+                return type == kCVPixelFormatType_DepthFloat16 || type == kCVPixelFormatType_DisparityFloat16
+                    || type == kCVPixelFormatType_DepthFloat32 || type == kCVPixelFormatType_DisparityFloat32
+            }
+            device.activeDepthDataFormat = depthFormats.max {
+                CMVideoFormatDescriptionGetDimensions($0.formatDescription).width
+                    < CMVideoFormatDescriptionGetDimensions($1.formatDescription).width
+            }
+        }
+    }
+
+    private func trackRotation(of device: AVCaptureDevice) {
+        if rotationCoordinator?.device !== device {
+            rotationObservation?.invalidate()
+            let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+            rotationCoordinator = coordinator
+            rotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.new]) { [weak self] coordinator, _ in
+                let angle = coordinator.videoRotationAngleForHorizonLevelCapture
+                self?.sessionQueue.async {
+                    guard let self, self.orientation.fixedAngle == nil else { return }
+                    self.applyRotation(angle)
+                }
+            }
+        }
+        if let coordinator = rotationCoordinator {
+            applyRotation(orientation.fixedAngle ?? coordinator.videoRotationAngleForHorizonLevelCapture)
+        }
+    }
+
+    private func applyRotation(_ angle: CGFloat) {
+        // The depth map must turn with the picture, or it wouldn't line up with the person.
+        for connection in [output.connection(with: .video), depthOutput.connection(with: .depthData)].compactMap({ $0 }) {
+            guard connection.isVideoRotationAngleSupported(angle), connection.videoRotationAngle != angle else { continue }
+            connection.videoRotationAngle = angle
+        }
+    }
+
+    func depthDataOutput(_ output: AVCaptureDepthDataOutput, didOutput depthData: AVDepthData, timestamp: CMTime,
+                         connection: AVCaptureConnection) {
+        onDepth?(depthData)
+    }
+
+    func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject],
+                        from connection: AVCaptureConnection) {
+        guard videoSize.width > 0, videoSize.height > 0,
+              let videoConnection = self.output.connection(with: .video) else { return }
+        var rects: [CGRect] = []
+        for object in metadataObjects where object.type == .face {
+            guard let transformed = self.output.transformedMetadataObject(for: object, connection: videoConnection) else { continue }
+            let b = transformed.bounds
+            let norm: CGRect
+            if b.width > 1.0 || b.height > 1.0 || b.minX > 1.0 || b.minY > 1.0 {
+                norm = CGRect(x: b.minX / videoSize.width,
+                              y: 1.0 - (b.maxY / videoSize.height),
+                              width: b.width / videoSize.width,
+                              height: b.height / videoSize.height)
+            } else {
+                norm = CGRect(x: b.minX,
+                              y: 1.0 - b.maxY,
+                              width: b.width,
+                              height: b.height)
+            }
+            let clamped = norm.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            if !clamped.isNull, clamped.width > 0.01, clamped.height > 0.01 {
+                rects.append(clamped)
+            }
+        }
+        onFaces?(rects)
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        if output === audioOutput {
+            onAudio?(sampleBuffer)
+            return
+        }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        videoSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
+        frameClock.withLock { lastFrameTime = CACurrentMediaTime() }
+        onFrame?(pixelBuffer, CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+    }
+}
+
+private extension AVCaptureDevice.Format {
+    func supports(fps: Int) -> Bool {
+        videoSupportedFrameRateRanges.contains { $0.minFrameRate <= Double(fps) && Double(fps) <= $0.maxFrameRate }
+    }
+}
