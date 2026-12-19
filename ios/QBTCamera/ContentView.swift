@@ -32,6 +32,7 @@ struct ContentView: View {
     @State private var pinchStartZoom: Double?
     @State private var savedBrightness: CGFloat = 0.5
     @State private var appeared = false
+    @State private var codecShutter = false
     @Namespace private var lensSelection
 
     private static let spring = Animation.spring(response: 0.42, dampingFraction: 0.82)
@@ -92,9 +93,22 @@ struct ContentView: View {
                 BlackoutView { setBlackout(false) }
                     .transition(.opacity)
             }
+            if codecShutter {
+                Color.black.opacity(0.82)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
         }
         .onAppear {
             withAnimation(.spring(response: 0.7, dampingFraction: 0.8).delay(0.15)) { appeared = true }
+        }
+        .onChange(of: engine.videoCodec) { _, _ in
+            withAnimation(.easeOut(duration: 0.05)) { codecShutter = true }
+            Task {
+                try? await Task.sleep(for: .milliseconds(90))
+                withAnimation(.easeIn(duration: 0.16)) { codecShutter = false }
+            }
         }
         .onChange(of: engine.blackout) { _, on in
             // Also covers the PC switching the screen off/on.
@@ -248,16 +262,15 @@ struct ContentView: View {
                     settings.mirror.toggle()
                     engine.updateEffects(settings)
                 }
-                if engine.lens == .front && engine.cameraState.frontFramingAvailable && engine.captureMode != .cinematic {
+                if engine.lens == .front && engine.cameraState.frontFramingAvailable {
                     GlassIconButton(systemImage: engine.frontFramingLandscape ? "rectangle.landscape" : "rectangle.portrait",
                                     active: engine.frontFramingLandscape) {
                         engine.toggleFrontFraming()
                     }
                     .accessibilityLabel(engine.frontFramingLandscape ? "Switch front camera to portrait framing" : "Switch front camera to landscape framing")
-                } else {
-                    GlassIconButton(systemImage: "rotate.right", active: engine.orientation != .auto) {
-                        engine.orientation = nextOrientation
-                    }
+                }
+                GlassIconButton(systemImage: "rotate.right", active: engine.orientation != .auto) {
+                    engine.orientation = nextOrientation
                 }
             }
             .padding(.horizontal, 1)
