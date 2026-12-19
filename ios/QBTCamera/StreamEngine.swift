@@ -610,8 +610,8 @@ final class StreamEngine: ObservableObject {
     }
 
     /// Change framing only after AVFoundation confirms the new Center Stage crop.
-    /// In Cinematic/depth modes, remember the preference without changing capture mode;
-    /// it is applied when a compatible Standard front-camera graph is selected.
+    /// Cinematic applies it when its selected front format supports both crops; Depth
+    /// remembers the preference until a non-depth front capture graph is active.
     func setFrontFraming(landscape: Bool) {
         guard lens == .front, cameraState.frontFramingAvailable else {
             showNotice("Front framing is unavailable at this resolution and frame rate.")
