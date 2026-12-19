@@ -47,6 +47,13 @@ final class StreamEngine: ObservableObject {
             applyCameraSettings()
         }
     }
+    @Published var videoCodec: VideoCodec {
+        didSet {
+            guard videoCodec != oldValue else { return }
+            defaults.set(videoCodec.rawValue, forKey: Keys.codec)
+            applyCameraSettings()
+        }
+    }
     @Published var orientation: VideoOrientation {
         didSet {
             defaults.set(orientation.rawValue, forKey: Keys.orientation)
@@ -91,6 +98,7 @@ final class StreamEngine: ObservableObject {
         static let resolution = "resolution"
         static let fps = "fps"
         static let orientation = "orientation"
+        static let codec = "videoCodec"
         static let cinematic = "cinematicEnabled"
         static let effects = "effects"
         static let audio = "audio"
@@ -139,6 +147,7 @@ final class StreamEngine: ObservableObject {
             resolution: defaults.string(forKey: Keys.resolution).flatMap(StreamResolution.init(rawValue:)) ?? .fullHD,
             fps: StreamPreset.frameRates.contains(savedFPS) ? savedFPS : 30)
         orientation = defaults.string(forKey: Keys.orientation).flatMap(VideoOrientation.init(rawValue:)) ?? .auto
+        videoCodec = defaults.string(forKey: Keys.codec).flatMap(VideoCodec.init(rawValue:)) ?? .h264
         cinematicEnabled = defaults.bool(forKey: Keys.cinematic)
         audioEnabled = defaults.object(forKey: Keys.audio) as? Bool ?? true
         prompterText = defaults.string(forKey: Keys.prompterText)
@@ -375,8 +384,8 @@ final class StreamEngine: ObservableObject {
         errorMessage = nil
         targetBitrate = preset.bitrate
         secondsWithoutDrops = 0
-        encoder.configure(fps: preset.fps, bitrate: preset.bitrate)
-        auxEncoder.configure(fps: preset.fps, bitrate: 3_000_000)
+        encoder.configure(fps: preset.fps, bitrate: preset.bitrate, codec: videoCodec)
+        auxEncoder.configure(fps: preset.fps, bitrate: 3_000_000, codec: videoCodec)
         server.setFrameRate(preset.fps)
         camera.start(lens: lens, preset: preset, orientation: orientation, depth: effectSettings.wantsDepth && !cinematicEnabled, cinematic: cinematicEnabled)
     }
@@ -429,6 +438,7 @@ final class StreamEngine: ObservableObject {
             "cinematicActive": cinematicEnabled,
             "resolution": preset.resolution.rawValue,
             "fps": preset.fps,
+            "codec": videoCodec.rawValue,
             "orientation": orientation.rawValue,
         ]
         if let roundTripMillis { extras["rttMs"] = roundTripMillis }
