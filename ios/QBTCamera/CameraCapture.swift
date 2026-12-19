@@ -105,8 +105,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 onError?(error)
                 return
             }
-            if !session.isRunning { session.startRunning() }
-            if let device = input?.device { onConfigured?(device, lens) }
+            applyInitialFrontFraming(lens: lens)
         }
     }
 
@@ -206,7 +205,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     /// Apply the Center Stage front sensor's native aspect-ratio crop without rotating the phone.
-    func setFrontFraming(landscape: Bool) {
+    func setFrontFraming(landscape: Bool, completion: ((Bool) -> Void)? = nil) {
         sessionQueue.async { [self] in
             guard #available(iOS 26.0, *), lens == .front,
                   let device = input?.device,
@@ -214,7 +213,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                   device.deviceType == .builtInUltraWideCamera,
                   device.activeFormat.supportedDynamicAspectRatios.contains(.ratio9x16),
                   device.activeFormat.supportedDynamicAspectRatios.contains(.ratio16x9) else {
-                onError?(CaptureError.formatUnavailable)
+                completion?(false)
                 return
             }
             let ratio: AVCaptureDevice.AspectRatio = landscape ? .ratio16x9 : .ratio9x16
@@ -222,21 +221,56 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 try device.lockForConfiguration()
             } catch {
                 onError?(error)
+                completion?(false)
                 return
             }
-            // Keep the configuration lock until AVFoundation confirms the first buffer
-            // using the new crop. Unlocking immediately can race the next camera command.
+            // Hold the configuration lock until AVFoundation confirms the first buffer
+            // with the new crop; the state/UI only changes after this callback succeeds.
             device.setDynamicAspectRatio(ratio) { [weak self] _, error in
                 device.unlockForConfiguration()
-                guard let self else { return }
+                guard let self else { completion?(false); return }
                 self.sessionQueue.async {
                     if let error {
                         self.onError?(error)
+                        completion?(false)
                         return
                     }
                     self.frontFramingLandscape = landscape
                     self.applyRotation(self.orientation.fixedAngle ?? 0)
+                    completion?(true)
                 }
+            }
+        }
+    }
+
+    /// Apply the saved framing before starting the stream. AVFoundation confirms the crop
+    /// before the first frame is sent, avoiding a one-session stale orientation.
+    private func applyInitialFrontFraming(lens: CameraLens) {
+        guard #available(iOS 26.0, *), lens == .front,
+              let device = input?.device,
+              device.deviceType == .builtInUltraWideCamera,
+              device.activeFormat.supportedDynamicAspectRatios.contains(.ratio9x16),
+              device.activeFormat.supportedDynamicAspectRatios.contains(.ratio16x9) else {
+            if !session.isRunning { session.startRunning() }
+            if let device = input?.device { onConfigured?(device, lens) }
+            return
+        }
+        let ratio: AVCaptureDevice.AspectRatio = frontFramingLandscape ? .ratio16x9 : .ratio9x16
+        do {
+            try device.lockForConfiguration()
+        } catch {
+            onError?(error)
+            if !session.isRunning { session.startRunning() }
+            onConfigured?(device, lens)
+            return
+        }
+        device.setDynamicAspectRatio(ratio) { [weak self] _, error in
+            device.unlockForConfiguration()
+            guard let self else { return }
+            self.sessionQueue.async {
+                if let error { self.onError?(error) }
+                if !self.session.isRunning { self.session.startRunning() }
+                if let device = self.input?.device { self.onConfigured?(device, lens) }
             }
         }
     }
@@ -576,7 +610,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         if #available(iOS 26.0, *), dynamicFront {
             let ratio: AVCaptureDevice.AspectRatio = frontFramingLandscape ? .ratio16x9 : .ratio9x16
             guard format.supportedDynamicAspectRatios.contains(ratio) else { throw CaptureError.cameraUnavailable }
-            device.setDynamicAspectRatio(ratio, completionHandler: nil)
+            // The actual aspect-ratio change is applied asynchronously after the session
+            // configuration commits in applyInitialFrontFraming().
         }
         if depth {
             // Largest float depth map the format offers (LiDAR ~320x240, TrueDepth ~640x480).
