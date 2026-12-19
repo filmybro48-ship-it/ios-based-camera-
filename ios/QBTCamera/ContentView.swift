@@ -152,6 +152,13 @@ struct ContentView: View {
             .buttonStyle(PressableStyle())
 
             Spacer(minLength: 0)
+            Picker("Capture mode", selection: $engine.cinematicEnabled) {
+                Text("Depth").tag(false)
+                Text("Cinematic").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 142)
+            .labelsHidden()
             GlassIconButton(systemImage: "text.alignleft", active: engine.prompterVisible) {
                 engine.prompterVisible.toggle()
             }
