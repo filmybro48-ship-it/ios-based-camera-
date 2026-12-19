@@ -49,7 +49,12 @@ final class StreamEngine: ObservableObject {
             if captureMode == .cinematic && preset.fps > CameraLens.cinematicMaximumFPS {
                 var compatible = preset
                 compatible.fps = CameraLens.cinematicMaximumFPS
+                // Assigning to the observed property from inside didSet does not
+                // re-enter its observer, so persist and reconfigure explicitly.
                 self.preset = compatible
+                defaults.set(compatible.resolution.rawValue, forKey: Keys.resolution)
+                defaults.set(compatible.fps, forKey: Keys.fps)
+                applyCameraSettings()
                 showNotice("Cinematic capture is limited to 30 fps. Switched to 30 fps.")
                 return
             }
