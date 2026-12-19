@@ -506,7 +506,11 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             }
             return Self.matches(format, preset, depth: depth)
         }
-        if cinematic && candidates.isEmpty { throw CaptureError.cinematicUnavailable }
+        if cinematic && candidates.isEmpty {
+            let requested = "\(preset.resolution.title) @ \(preset.fps) fps"
+            let deviceName = device.deviceType.rawValue
+            throw CaptureError.cinematicUnavailable("\(deviceName) has no matching Cinematic format for \(requested)")
+        }
         let (targetWidth, height) = preset.dimensions
         let ordered: [AVCaptureDevice.Format]
         if dynamicFront {
