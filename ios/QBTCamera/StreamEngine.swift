@@ -550,7 +550,7 @@ final class StreamEngine: ObservableObject {
         camera.readDevice { [weak self] device, lens in
             var state = CameraControl.state(of: device, lens: lens)
             var caps = CameraControl.capabilities(of: device, lens: lens, preset: currentPreset)
-            camera.readCinematicAperture { aperture, apertureMin, apertureMax, cinematicEnabled in
+            self?.camera.readCinematicAperture { aperture, apertureMin, apertureMax, cinematicEnabled in
                 state["simulatedAperture"] = aperture
                 state["cinematicActive"] = cinematicEnabled
                 if cinematicEnabled {
