@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -99,13 +100,26 @@ void SleepUnlessStopped(DWORD milliseconds) {
     for (DWORD waited = 0; waited < milliseconds && !g_app->stop; waited += 50) Sleep(50);
 }
 
+static UINT ReadJsonUInt(std::string_view json, std::string_view key, UINT fallback) {
+    const std::string needle = "\"" + std::string(key) + "\":";
+    const size_t at = json.find(needle);
+    if (at == std::string_view::npos) return fallback;
+    size_t cursor = at + needle.size();
+    while (cursor < json.size() && (json[cursor] == ' ' || json[cursor] == '\\t')) ++cursor;
+    UINT value = fallback;
+    const auto parsed = std::from_chars(json.data() + cursor, json.data() + json.size(), value);
+    return parsed.ec == std::errc{} ? value : fallback;
+}
+
 void StreamLoop() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     App& app = *g_app;
     H264Decoder decoder;
     H264Decoder auxDecoder; // the phone's matte stream for PC-side background effects
     bool activeHevc = false;
-    if (FAILED(decoder.Initialize(app.pipeline.Device())) || FAILED(auxDecoder.Initialize(app.pipeline.Device()))) {
+    UINT activeWidth = 1920, activeHeight = 1080, activeFps = 30;
+    if (FAILED(decoder.Initialize(app.pipeline.Device(), false, activeWidth, activeHeight, activeFps))
+        || FAILED(auxDecoder.Initialize(app.pipeline.Device(), false, activeWidth, activeHeight, activeFps))) {
         HostStatus status;
         status.phase = HostStatus::Phase::Error;
         status.error = L"Hardware H.264 decoder unavailable";
@@ -155,24 +169,36 @@ void StreamLoop() {
             }
             if (header.type == qbt::kPacketTypeMessage) {
                 const std::string_view text(reinterpret_cast<const char*>(payload.data()), payload.size());
-                if (text.find("\"evt\":\"state\"") != std::string_view::npos) {
+                if (text.find("\"evt\":\"state\"") != std::string_view::npos
+                    || text.find("\"evt\":\"caps\"") != std::string_view::npos) {
                     const bool requestedHevc = text.find("\"codec\":\"hevc\"") != std::string_view::npos;
-                    if (requestedHevc != activeHevc) {
-                        const HRESULT videoStatus = decoder.Initialize(app.pipeline.Device(), requestedHevc);
-                        const HRESULT auxStatus = auxDecoder.Initialize(app.pipeline.Device(), requestedHevc);
+                    const UINT requestedWidth = ReadJsonUInt(text, "width", activeWidth);
+                    const UINT requestedHeight = ReadJsonUInt(text, "height", activeHeight);
+                    const UINT requestedFps = ReadJsonUInt(text, "fps", activeFps);
+                    const bool formatChanged = requestedWidth != activeWidth || requestedHeight != activeHeight
+                        || requestedFps != activeFps;
+                    if (requestedHevc != activeHevc || formatChanged) {
+                        const HRESULT videoStatus = decoder.Initialize(app.pipeline.Device(), requestedHevc,
+                                                                        requestedWidth, requestedHeight, requestedFps);
+                        const HRESULT auxStatus = auxDecoder.Initialize(app.pipeline.Device(), requestedHevc,
+                                                                        requestedWidth, requestedHeight, requestedFps);
                         if (SUCCEEDED(videoStatus) && SUCCEEDED(auxStatus)) {
                             activeHevc = requestedHevc;
+                            activeWidth = requestedWidth;
+                            activeHeight = requestedHeight;
+                            activeFps = requestedFps;
                             decoder.Flush();
                             auxDecoder.Flush();
-                            app.link.SendCommand("{\\"cmd\\":\\"keyframe\\"}");
-                            qbt::Log("stream: switched to %s; requested fresh keyframe", activeHevc ? "HEVC" : "H.264");
+                            app.link.SendCommand("{\\\"cmd\\\":\\\"keyframe\\\"}");
+                            qbt::Log("stream: decoder configured %s %ux%u@%u; requested fresh keyframe",
+                                     activeHevc ? "HEVC" : "H.264", activeWidth, activeHeight, activeFps);
                         } else {
-                            qbt::Log("stream: %s decoder unavailable (video 0x%08X, aux 0x%08X)",
-                                     requestedHevc ? "HEVC" : "H.264", videoStatus, auxStatus);
-                            // Keep both streams on one codec. If HEVC is unavailable, ask the
-                            // iPhone to fall back rather than leaving a half-switched decoder pair.
-                            if (requestedHevc) app.link.SendCommand("{\\"cmd\\":\\"codec\\",\\"value\\":\\"h264\\"}");
-                            else app.link.SendCommand("{\\"cmd\\":\\"codec\\",\\"value\\":\\"hevc\\"}");
+                            qbt::Log("stream: decoder config failed for %s %ux%u@%u (video 0x%08X, aux 0x%08X)",
+                                     requestedHevc ? "HEVC" : "H.264", requestedWidth, requestedHeight, requestedFps,
+                                     videoStatus, auxStatus);
+                            decoder.Initialize(app.pipeline.Device(), activeHevc, activeWidth, activeHeight, activeFps);
+                            auxDecoder.Initialize(app.pipeline.Device(), activeHevc, activeWidth, activeHeight, activeFps);
+                            if (requestedHevc) app.link.SendCommand("{\\\"cmd\\\":\\\"codec\\\",\\\"value\\\":\\\"h264\\\"}");
                         }
                     }
                     const bool paused = text.find("\"paused\":true") != std::string_view::npos;
