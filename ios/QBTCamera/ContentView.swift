@@ -298,7 +298,8 @@ struct ContentView: View {
         // The Center Stage sensor's native auto orientation is already portrait/landscape
         // cropped by dynamicAspectRatio. Skip the redundant 0° step so the first tap rotates.
         let usesDynamicFront = engine.lens == .front
-            && engine.cameraState.frontFramingAvailable && engine.captureMode == .standard
+            && engine.cameraState.frontFramingAvailable
+            && engine.captureMode != .depth
         let order: [VideoOrientation] = usesDynamicFront
             ? [.auto, .portrait, .landscapeFlipped]
             : [.auto, .landscape, .portrait, .landscapeFlipped]
