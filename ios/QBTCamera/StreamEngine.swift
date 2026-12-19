@@ -20,6 +20,8 @@ final class StreamEngine: ObservableObject {
     @Published private(set) var encoderFPS = 0
     @Published private(set) var captureFPS = 0.0
     @Published private(set) var captureDroppedFrames = 0
+    @Published private(set) var encodedFPS = 0.0
+    @Published private(set) var encodeFailures = 0
     @Published private(set) var encoderBitrate = 0
     @Published private(set) var errorMessage: String?
     @Published private(set) var wifiAddress: String?
@@ -188,6 +190,12 @@ final class StreamEngine: ObservableObject {
         Self.connectPipeline(camera: camera, effects: effects, preview: preview, encoder: encoder, auxEncoder: auxEncoder,
                              server: server, preset: { [weak self] in self?.preset ?? StreamPreset(resolution: .fullHD, fps: 30) },
                              codec: { [weak self] in self?.videoCodec ?? .h264 })
+        encoder.onEncodedMetrics = { [weak self] measuredFPS, failures in
+            Task { @MainActor in
+                self?.encodedFPS = measuredFPS
+                self?.encodeFailures += failures
+            }
+        }
         encoder.onSessionCreated = { [weak self] ready, codec, width, height, fps, bitrate in
             Task { @MainActor in
                 guard let self else { return }
@@ -557,6 +565,8 @@ final class StreamEngine: ObservableObject {
             "fps": preset.fps,
             "captureFPS": captureFPS,
             "captureDroppedFrames": captureDroppedFrames,
+            "encodedFPS": encodedFPS,
+            "encodeFailures": encodeFailures,
             "codec": videoCodec.rawValue,
             "orientation": orientation.rawValue,
             "frontFramingLandscape": frontFramingLandscape,
