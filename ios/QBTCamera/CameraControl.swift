@@ -107,19 +107,15 @@ enum CameraControl {
             apertureMin = 2
             apertureMax = 16
         }
-        // The framing command can only change the active format's ratio. Do not
-        // advertise the control because some OTHER format on the same camera supports it.
+        // This capability describes the compatible Standard front-camera path, not
+        // the currently active format. Keep the UI control visible in Cinematic/depth
+        // modes so the user can save a framing preference for the next Standard session.
         let frontFramingAvailable: Bool
-        if #available(iOS 26.0, *), lens == .front,
-           device.position == .front, device.deviceType == .builtInUltraWideCamera {
-            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            frontFramingAvailable = dimensions.width == dimensions.height
-                && format.supportedDynamicAspectRatios.contains(.ratio9x16)
-                && format.supportedDynamicAspectRatios.contains(.ratio16x9)
-                && format.videoSupportedFrameRateRanges.contains {
-                    $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
-                }
-        } else { frontFramingAvailable = false }
+        if lens == .front, let frontDevice = CameraLens.front.device {
+            frontFramingAvailable = CameraLens.frontFramingFormat(on: frontDevice, preset: preset) != nil
+        } else {
+            frontFramingAvailable = false
+        }
         return [
             "evt": "caps",
             "lenses": CameraLens.available.map(\.rawValue).joined(separator: ","),
