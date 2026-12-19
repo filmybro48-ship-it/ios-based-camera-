@@ -5,12 +5,14 @@ enum CaptureError: LocalizedError {
     case cannotAddInput
     case cannotAddOutput
     case cinematicUnavailable
+    case formatUnavailable
 
     var errorDescription: String? {
         switch self {
         case .cameraUnavailable: "Camera unavailable."
         case .cannotAddInput, .cannotAddOutput: "Couldn't set up the camera."
         case .cinematicUnavailable: "Native Cinematic capture isn't supported by this camera or format."
+        case .formatUnavailable: "This camera doesn't support the selected resolution and frame rate."
         }
     }
 }
@@ -251,15 +253,31 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// Hot iPhone: drop the frame rate before iOS has to stop the camera ("system pressure").
     private func applyPressure(_ device: AVCaptureDevice) {
         let level = device.systemPressureState.level
+        // Cinematic formats publish a separate, narrower frame-rate range. Do not
+        // force a non-Cinematic pressure fallback onto a Cinematic-only format.
         let fps: Int
-        switch level {
-        case .critical, .shutdown: fps = min(presetFPS, 15)
-        case .serious: fps = min(presetFPS, 20)
-        default: fps = presetFPS
+        if cinematicActive {
+            fps = presetFPS
+        } else {
+            switch level {
+            case .critical, .shutdown: fps = min(presetFPS, 15)
+            case .serious: fps = min(presetFPS, 20)
+            default: fps = presetFPS
+            }
         }
-        guard device.activeFormat.videoSupportedFrameRateRanges.contains(where: {
-            $0.minFrameRate <= Double(fps) && Double(fps) <= $0.maxFrameRate
-        }), (try? device.lockForConfiguration()) != nil else { return }
+        let supportsFPS: Bool
+        if cinematicActive {
+            if #available(iOS 26.0, *), let range = device.activeFormat.videoFrameRateRangeForCinematicVideo {
+                supportsFPS = range.minFrameRate <= Double(fps) && Double(fps) <= range.maxFrameRate
+            } else {
+                supportsFPS = false
+            }
+        } else {
+            supportsFPS = device.activeFormat.videoSupportedFrameRateRanges.contains {
+                $0.minFrameRate <= Double(fps) && Double(fps) <= $0.maxFrameRate
+            }
+        }
+        guard supportsFPS, (try? device.lockForConfiguration()) != nil else { return }
         let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
         device.activeVideoMinFrameDuration = duration
         device.activeVideoMaxFrameDuration = duration
@@ -405,7 +423,11 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         // crop it back to 16:9 on the GPU.
         let sizeOK = dimensions.width == width
             && (dimensions.height == height || (depth && dimensions.height == width * 3 / 4))
-        return sizeOK && pixelFormatOK && (!depth || !format.supportedDepthDataFormats.isEmpty)
+        return sizeOK && pixelFormatOK
+            && format.videoSupportedFrameRateRanges.contains {
+                $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
+            }
+            && (!depth || !format.supportedDepthDataFormats.isEmpty)
     }
 
     private static func supportsCinematic(_ device: AVCaptureDevice, preset: StreamPreset) -> Bool {
@@ -477,8 +499,10 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                     < (CMVideoFormatDescriptionGetDimensions($1.formatDescription).height == height ? 0 : 1)
             }
         }
-        guard let format = ordered.first(where: { $0.supports(fps: preset.fps) }) ?? ordered.first else { return }
-        let fps = format.supports(fps: preset.fps) ? preset.fps : 30
+        guard let format = ordered.first(where: { $0.supports(fps: preset.fps) }) else {
+            throw CaptureError.formatUnavailable
+        }
+        let fps = preset.fps
 
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
