@@ -14,6 +14,10 @@ struct CameraUIState: Equatable {
     var zoom = 1.0
     var torch = 0.0
     var torchAvailable = true
+    var cinematicActive = false
+    var simulatedAperture = 2.0
+    var minSimulatedAperture = 2.0
+    var maxSimulatedAperture = 16.0
 
     var minISO = 50.0
     var maxISO = 3200.0
@@ -27,6 +31,12 @@ struct CameraUIState: Equatable {
     var manualExposure = true
     var manualWhiteBalance = true
     var manualFocus = true
+    var cinematicAvailable = false
+    var frontFramingAvailable = false
+    var highFrameRateEnabled = false
+    var supportedFrameRates = StreamPreset.defaultFrameRates
+    var captureFPS = 0.0
+    var captureDroppedFrames = 0
 
     init() {}
 
@@ -49,6 +59,10 @@ struct CameraUIState: Equatable {
         zoom = (number(state, "zoom", 1) * 100).rounded() / 100
         torch = (number(state, "torch", 0) * 100).rounded() / 100
         torchAvailable = flag(state, "torchAvailable", true)
+        cinematicActive = flag(state, "cinematicActive", false)
+        simulatedAperture = number(state, "simulatedAperture", simulatedAperture)
+        minSimulatedAperture = number(caps, "minSimulatedAperture", minSimulatedAperture)
+        maxSimulatedAperture = number(caps, "maxSimulatedAperture", maxSimulatedAperture)
 
         minISO = max(1, number(caps, "minISO", minISO))
         maxISO = max(minISO + 1, number(caps, "maxISO", maxISO))
@@ -62,5 +76,21 @@ struct CameraUIState: Equatable {
         manualExposure = flag(caps, "manualExposure", true)
         manualWhiteBalance = flag(caps, "manualWB", true)
         manualFocus = flag(caps, "manualFocus", true)
+        cinematicAvailable = flag(caps, "cinematicAvailable", false)
+        frontFramingAvailable = flag(caps, "frontFramingAvailable", false)
+        highFrameRateEnabled = flag(caps, "highFrameRateEnabled",
+                                    flag(state, "highFrameRateEnabled", false))
+        if let advertised = caps["frameRates"] as? String {
+            let frameRateList = advertised.split(separator: ",")
+                .compactMap { Int($0) }
+                .filter { StreamPreset.frameRates.contains($0) }
+            let currentRate = Int(number(caps, "fps", 30))
+            supportedFrameRates = frameRateList.isEmpty ? [currentRate] : frameRateList.sorted()
+        } else {
+            // Compatibility with older iPhone builds that don't send frameRates.
+            supportedFrameRates = StreamPreset.defaultFrameRates
+        }
+        captureFPS = number(state, "captureFPS", 0)
+        captureDroppedFrames = Int(number(state, "captureDroppedFrames", 0))
     }
 }

@@ -63,6 +63,41 @@ struct ValueSlider: View {
     }
 }
 
+/// Cinematic aperture is committed once when the user releases the slider.
+/// AVFoundation requires the simulated aperture to be set while capture is stopped.
+struct CinematicApertureSlider: View {
+    let value: Double
+    let range: ClosedRange<Double>
+    let onCommit: (Double) -> Void
+    @State private var pendingValue: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "camera.aperture").foregroundStyle(.purple)
+                Text("Cinematic Aperture").foregroundStyle(.white.opacity(0.8))
+                Spacer(minLength: 4)
+                Text(String(format: "ƒ/%.1f", pendingValue ?? value))
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+            }
+            .font(.system(size: 11, weight: .bold))
+            Slider(value: Binding(get: {
+                (pendingValue ?? value).clamped(range.lowerBound, range.upperBound)
+            }, set: { pendingValue = $0 }), in: range, onEditingChanged: { editing in
+                guard !editing, let finalValue = pendingValue else { return }
+                onCommit(finalValue)
+                pendingValue = nil
+            })
+            .tint(.purple)
+        }
+        .padding(10)
+        .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(.white.opacity(0.08)))
+    }
+}
+
 // MARK: - Exposure
 
 struct ExposurePanel: View {
@@ -81,6 +116,14 @@ struct ExposurePanel: View {
                           systemImage: state.exposureAuto ? "a.circle.fill" : "lock.fill",
                           active: !state.exposureAuto) { toggleExposureLock() }
                     .disabled(!state.manualExposure)
+            }
+
+            if state.cinematicActive,
+               state.maxSimulatedAperture > state.minSimulatedAperture {
+                CinematicApertureSlider(value: state.simulatedAperture,
+                                         range: state.minSimulatedAperture...state.maxSimulatedAperture) {
+                    engine.perform(["cmd": "aperture", "value": $0])
+                }
             }
 
             Group {
@@ -290,7 +333,17 @@ struct StreamPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionCaption(title: "Stream", systemImage: "bolt.fill")
+            HStack {
+                SectionCaption(title: "Stream", systemImage: "bolt.fill")
+                Spacer()
+                Toggle("120 fps", isOn: $engine.highFrameRateEnabled)
+                    .labelsHidden()
+                    .tint(Palette.accent)
+                    .accessibilityLabel("Enable high frame rate capture")
+            }
+            Text("120 fps appears only for camera formats that iOS reports as supported.")
+                .font(.system(size: 10))
+                .foregroundStyle(Palette.secondaryText)
             HStack(spacing: 6) {
                 ForEach(StreamResolution.allCases) { resolution in
                     GlassChip(title: resolution.title, active: engine.preset.resolution == resolution) {
@@ -298,8 +351,14 @@ struct StreamPanel: View {
                     }
                 }
                 Spacer(minLength: 0)
-                ForEach(StreamPreset.frameRates, id: \.self) { fps in
-                    GlassChip(title: "\(fps) fps", active: engine.preset.fps == fps) { engine.preset.fps = fps }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(engine.cameraState.supportedFrameRates, id: \.self) { fps in
+                        GlassChip(title: "\(fps) fps", active: engine.preset.fps == fps) {
+                            engine.preset.fps = fps
+                        }
+                    }
                 }
             }
 
@@ -319,11 +378,17 @@ struct StreamPanel: View {
                 infoRow("Wi-Fi address", engine.wifiAddress.map { "\($0) : \(QBTProtocol.videoPort)" } ?? "no Wi-Fi")
                 if engine.clientName != nil {
                     infoRow("Stream", String(format: "%d fps · %.1f Mbps", engine.fps, engine.megabitsPerSecond))
+                    infoRow("Encoder", "\(engine.encoderCodec.title) · \(engine.encoderStatus)",
+                            color: engine.encoderStatus == "Active" ? Palette.live : Palette.warning)
+                    if engine.encoderStatus == "Active" {
+                        infoRow("Encoded format", "\(engine.encoderResolution) @ \(engine.encoderFPS) fps")
+                    }
+                    infoRow("Target bitrate", String(format: "%.1f Mbps", Double(engine.targetBitrate) / 1_000_000))
+                    if engine.targetBitrate < engine.preset.bitrate(for: engine.videoCodec) {
+                        infoRow("Adaptive quality", "\(engine.targetBitrate / 1_000_000) of \(engine.preset.bitrate(for: engine.videoCodec) / 1_000_000) Mbps")
+                    }
                     if let roundTrip = engine.roundTripMillis {
                         infoRow("Network latency", String(format: "%.0f ms", roundTrip))
-                    }
-                    if engine.targetBitrate < engine.preset.bitrate {
-                        infoRow("Adaptive quality", "\(engine.targetBitrate / 1_000_000) of \(engine.preset.bitrate / 1_000_000) Mbps")
                     }
                 }
                 infoRow("Heat", engine.thermal.title, color: engine.thermal.color)

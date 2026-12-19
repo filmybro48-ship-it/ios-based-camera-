@@ -32,6 +32,7 @@ struct ContentView: View {
     @State private var pinchStartZoom: Double?
     @State private var savedBrightness: CGFloat = 0.5
     @State private var appeared = false
+    @State private var codecShutter = false
     @Namespace private var lensSelection
 
     private static let spring = Animation.spring(response: 0.42, dampingFraction: 0.82)
@@ -92,9 +93,22 @@ struct ContentView: View {
                 BlackoutView { setBlackout(false) }
                     .transition(.opacity)
             }
+            if codecShutter {
+                Color.black.opacity(0.82)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
         }
         .onAppear {
             withAnimation(.spring(response: 0.7, dampingFraction: 0.8).delay(0.15)) { appeared = true }
+        }
+        .onChange(of: engine.videoCodec) { _, _ in
+            withAnimation(.easeOut(duration: 0.05)) { codecShutter = true }
+            Task {
+                try? await Task.sleep(for: .milliseconds(90))
+                withAnimation(.easeIn(duration: 0.16)) { codecShutter = false }
+            }
         }
         .onChange(of: engine.blackout) { _, on in
             // Also covers the PC switching the screen off/on.
@@ -115,136 +129,180 @@ struct ContentView: View {
     }
 
     private var topRow: some View {
-        HStack(spacing: 8) {
-            Button {
-                withAnimation(Self.spring) {
-                    engine.activeTab = .stream
-                    engine.panelExpanded = true
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    QBTLogo(size: 22)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Text("\(engine.preset.resolution.title) · \(engine.preset.fps)")
-                                .font(.system(size: 12, weight: .bold))
-                                .contentTransition(.numericText())
-                            Text(engine.videoCodec.title)
-                                .font(.system(size: 8, weight: .heavy))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Palette.accent, in: Capsule())
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(Self.spring) {
+                        engine.activeTab = .stream
+                        engine.panelExpanded = true
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        QBTLogo(size: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text("\(engine.preset.resolution.title) · \(engine.preset.fps)")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .contentTransition(.numericText())
+                                Text(engine.videoCodec.title)
+                                    .font(.system(size: 8, weight: .heavy))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Palette.accent, in: Capsule())
+                            }
+                            Text(engine.captureFPS > 0
+                                 ? "Capture \(Int(engine.captureFPS.rounded())) · Encode \(Int(engine.encodedFPS.rounded())) fps"
+                                 : (engine.effectSettings.isActive ? "Effects on" : "Rec.709 · no watermark"))
+                                .font(.system(size: 9))
+                                .foregroundStyle(Palette.secondaryText)
                         }
-                        Text(engine.effectSettings.isActive ? "Effects on" : "Rec.709 · no watermark")
-                            .font(.system(size: 9))
-                            .foregroundStyle(Palette.secondaryText)
-                            .contentTransition(.opacity)
                     }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .glass(in: Capsule(), interactive: true)
                 }
-                .foregroundStyle(.white)
-                .padding(.leading, 6)
-                .padding(.trailing, 12)
-                .padding(.vertical, 6)
-                .glass(in: Capsule(), interactive: true)
-                .animation(.snappy, value: engine.preset)
-                .animation(.snappy, value: engine.effectSettings.isActive)
-            }
-            .buttonStyle(PressableStyle())
+                .buttonStyle(PressableStyle())
+                .layoutPriority(1)
 
-            Spacer(minLength: 0)
-            Picker("Capture mode", selection: $engine.captureMode) {
-                ForEach(CaptureMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
+                Spacer(minLength: 2)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        GlassIconButton(systemImage: "text.alignleft", active: engine.prompterVisible) {
+                            engine.prompterVisible.toggle()
+                        }
+                        GlassIconButton(systemImage: "grid", active: showGrid) {
+                            withAnimation(.easeInOut(duration: 0.25)) { showGrid.toggle() }
+                        }
+                        if engine.cameraState.hasTorch {
+                            let torchOn = engine.cameraState.torch > 0
+                            let torchBlocked = !engine.cameraState.torchAvailable && !torchOn
+                            GlassIconButton(systemImage: torchOn ? "flashlight.on.fill" : torchBlocked ? "flashlight.slash" : "flashlight.off.fill",
+                                            active: torchOn) {
+                                if torchBlocked {
+                                    engine.showNotice("Torch unavailable: the iPhone is too warm. Let it cool down.")
+                                } else {
+                                    engine.perform(["cmd": "torch", "value": torchOn ? 0.0 : 0.5])
+                                }
+                            }
+                            .opacity(torchBlocked ? 0.55 : 1)
+                        }
+                        GlassIconButton(systemImage: "moon.fill") { setBlackout(true) }
+                    }
+                    .padding(.vertical, 2)
                 }
+                .frame(maxWidth: 190)
             }
-            .pickerStyle(.segmented)
-            .frame(width: 190)
-            .labelsHidden()
-            Picker("Video codec", selection: $engine.videoCodec) {
-                ForEach(VideoCodec.allCases, id: \.self) { codec in Text(codec.title).tag(codec) }
-            }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            GlassIconButton(systemImage: "text.alignleft", active: engine.prompterVisible) {
-                engine.prompterVisible.toggle()
-            }
-            GlassIconButton(systemImage: "grid", active: showGrid) {
-                withAnimation(.easeInOut(duration: 0.25)) { showGrid.toggle() }
-            }
-            if engine.cameraState.hasTorch {
-                let torchOn = engine.cameraState.torch > 0
-                let torchBlocked = !engine.cameraState.torchAvailable && !torchOn
-                GlassIconButton(systemImage: torchOn ? "flashlight.on.fill" : torchBlocked ? "flashlight.slash" : "flashlight.off.fill",
-                                active: torchOn) {
-                    if torchBlocked {
-                        engine.showNotice("Torch unavailable: the iPhone is too warm. Let it cool down.")
-                    } else {
-                        engine.perform(["cmd": "torch", "value": torchOn ? 0.0 : 0.5])
+
+            HStack(spacing: 8) {
+                Picker("Capture mode", selection: $engine.captureMode) {
+                    ForEach(CaptureMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                            .disabled(mode == .cinematic && !engine.cameraState.cinematicAvailable && engine.lens != .front)
                     }
                 }
-                .opacity(torchBlocked ? 0.55 : 1)
-                .transition(.scale.combined(with: .opacity))
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+
+                Picker("Video codec", selection: $engine.videoCodec) {
+                    ForEach(VideoCodec.allCases, id: \.self) { codec in
+                        Text(codec.title).tag(codec)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
             }
-            GlassIconButton(systemImage: "moon.fill") { setBlackout(true) }
         }
+        .frame(maxWidth: .infinity)
         .animation(Self.spring, value: engine.cameraState.hasTorch)
     }
 
     private var lensRow: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 2) {
-                ForEach(CameraLens.available) { lens in
-                    let selected = engine.lens == lens
-                    Button {
-                        withAnimation(Self.spring) { engine.lens = lens }
-                    } label: {
-                        Text(lens.title)
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(selected ? .white : .white.opacity(0.65))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background {
-                                if selected {
-                                    // The highlight slides from lens to lens.
-                                    Capsule()
-                                        .fill(Palette.accent.opacity(0.85))
-                                        .matchedGeometryEffect(id: "lens", in: lensSelection)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                HStack(spacing: 2) {
+                    ForEach(CameraLens.available) { lens in
+                        let selected = engine.lens == lens
+                        Button {
+                            withAnimation(Self.spring) { engine.lens = lens }
+                        } label: {
+                            Text(lens.title)
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(selected ? .white : .white.opacity(0.65))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background {
+                                    if selected {
+                                        Capsule()
+                                            .fill(Palette.accent.opacity(0.85))
+                                            .matchedGeometryEffect(id: "lens", in: lensSelection)
+                                    }
                                 }
-                            }
+                        }
+                        .buttonStyle(PressableStyle())
                     }
-                    .buttonStyle(PressableStyle())
+                }
+                .padding(3)
+                .glass(in: Capsule())
+
+                HStack(spacing: 4) {
+                    ForEach([1.0, 2.0, 3.0], id: \.self) { factor in
+                        let state = engine.cameraState
+                        let available = factor >= state.minZoom && factor <= state.maxZoom
+                        let selected = abs(state.zoom - factor) < 0.12
+                        Button {
+                            engine.perform(["cmd": "zoom", "value": factor])
+                        } label: {
+                            Text(String(format: "%.0f×", factor))
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                .foregroundStyle(available ? .white : .white.opacity(0.3))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .background(selected ? Palette.accent.opacity(0.9) : Color.clear, in: Capsule())
+                                .glass(in: Capsule())
+                        }
+                        .buttonStyle(PressableStyle())
+                        .disabled(!available)
+                    }
+                }
+
+                GlassIconButton(systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                                active: engine.effectSettings.mirror) {
+                    var settings = engine.effectSettings
+                    settings.mirror.toggle()
+                    engine.updateEffects(settings)
+                }
+                if engine.lens == .front && engine.cameraState.frontFramingAvailable {
+                    GlassIconButton(systemImage: engine.frontFramingLandscape ? "rectangle.landscape" : "rectangle.portrait",
+                                    active: engine.frontFramingLandscape) {
+                        engine.toggleFrontFraming()
+                    }
+                    .accessibilityLabel(engine.frontFramingLandscape ? "Switch front camera to portrait framing" : "Switch front camera to landscape framing")
+                }
+                GlassIconButton(systemImage: "rotate.right", active: engine.orientation != .auto) {
+                    engine.orientation = nextOrientation
                 }
             }
-            .padding(3)
-            .glass(in: Capsule())
-
-            if engine.cameraState.zoom > 1.01 {
-                Text(String(format: "%.1f×", engine.cameraState.zoom))
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .contentTransition(.numericText(value: engine.cameraState.zoom))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .glass(in: Capsule())
-                    .transition(.scale.combined(with: .opacity))
-            }
-            Spacer(minLength: 0)
-            GlassIconButton(systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right",
-                            active: engine.effectSettings.mirror) {
-                var settings = engine.effectSettings
-                settings.mirror.toggle()
-                engine.updateEffects(settings)
-            }
-            GlassIconButton(systemImage: "rotate.right", active: engine.orientation != .auto) {
-                engine.orientation = nextOrientation
-            }
+            .padding(.horizontal, 1)
         }
+        .frame(maxWidth: .infinity)
         .animation(Self.spring, value: engine.cameraState.zoom > 1.01)
         .animation(.snappy, value: engine.cameraState.zoom)
     }
 
     /// Rotate button: auto → landscape → portrait → landscape upside down → auto.
     private var nextOrientation: VideoOrientation {
-        let order: [VideoOrientation] = [.auto, .landscape, .portrait, .landscapeFlipped]
+        // The Center Stage sensor's native auto orientation is already portrait/landscape
+        // cropped by dynamicAspectRatio. Skip the redundant 0° step so the first tap rotates.
+        let usesDynamicFront = engine.lens == .front
+            && engine.cameraState.frontFramingAvailable
+            && engine.captureMode != .depth
+        let order: [VideoOrientation] = usesDynamicFront
+            ? [.auto, .portrait, .landscapeFlipped]
+            : [.auto, .landscape, .portrait, .landscapeFlipped]
         let index = order.firstIndex(of: engine.orientation) ?? 0
         return order[(index + 1) % order.count]
     }

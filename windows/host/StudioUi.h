@@ -22,7 +22,8 @@ struct HostStatus {
     std::wstring route; // "USB" or "Wi-Fi 192.168.1.5"
     bool usb = false;
     int width = 0, height = 0;
-    double fps = 0, megabits = 0;
+    double fps = 0, decodeFPS = 0, megabits = 0;
+    int renderDrops = 0;
     bool cameraInstalled = false, cameraInUse = false;
     std::wstring error;
 };
@@ -70,7 +71,7 @@ public:
     void SetLookSink(LookSink sink);
 
 private:
-    enum class Group { Lens, Exposure, Bias, WhiteBalance, Focus, Zoom, Torch, Effects, Audio, Stream, Prompter, Screen, Count };
+    enum class Group { Lens, Framing, Exposure, Bias, WhiteBalance, Focus, Zoom, Torch, Effects, Audio, Stream, Prompter, Screen, Count };
     enum class ThemeMode { Auto, Light, Dark };
     using Rect = D2D1_RECT_F;
     using Color = D2D1_COLOR_F;
@@ -234,6 +235,7 @@ private:
     bool manualExposure_ = false, manualWhiteBalance_ = false, manualFocus_ = false, hasTorch_ = false;
     bool torchAvailable_ = true;
     double minIso_ = 50, maxIso_ = 3200, minZoom_ = 1, maxZoom_ = 10, minBias_ = -2, maxBias_ = 2;
+    double minSimulatedAperture_ = 2, maxSimulatedAperture_ = 2, aperturePosition_ = 0;
     std::vector<double> shutterStops_;
     bool exposureAuto_ = true, whiteBalanceAuto_ = true, focusAuto_ = true;
     double iso_ = 0.3, shutter_ = 0.5, bias_ = 0.5, kelvin_ = 0.45, tint_ = 0.5, focus_ = 0.5, zoom_ = 0, torch_ = 0;
@@ -248,6 +250,9 @@ private:
     double keySensitivity_ = 0.5, keySoftness_ = 0.4, keySpill_ = 0.7;
     std::string depthSensor_; // "lidar", "truedepth" or empty
     bool depthActive_ = false;
+    bool frontFramingAvailable_ = false, frontFramingLandscape_ = false;
+    double captureFPS_ = 0, encodedFPS_ = 0;
+    int captureDroppedFrames_ = 0, encodeFailures_ = 0;
     bool framing_ = false, mirror_ = false;
     std::string filter_ = "none";
     double effectsMillis_ = 0, visionMillis_ = 0;
@@ -256,6 +261,8 @@ private:
     std::string captureMode_ = "depth", codec_ = "h264";
     bool depthAvailable_ = false, cinematicAvailable_ = false, hevcAvailable_ = false;
     int fps_ = 0;
+    std::vector<int> frameRates_{30, 60};
+    bool highFrameRateEnabled_ = false;
     bool blackout_ = false, prompterVisible_ = false, prompterPlaying_ = true;
     double prompterSpeed_ = 0.25; // 1…5 mapped to 0…1
     std::string thermal_;
