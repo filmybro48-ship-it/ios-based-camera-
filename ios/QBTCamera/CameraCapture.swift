@@ -366,7 +366,6 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private func configure(lens: CameraLens, device: AVCaptureDevice, preset: StreamPreset, depth: Bool, cinematic: Bool) throws {
         self.lens = lens
         self.cinematicActive = cinematic
-        setFrontCenterStageForCinematic(cinematic && lens == .front)
         if cinematic && lens == .front && device.deviceType != .builtInTrueDepthCamera {
             throw CaptureError.cinematicUnavailable("front camera selection resolved to \(device.deviceType.rawValue), not builtInTrueDepthCamera")
         }
