@@ -53,7 +53,12 @@ enum CameraLens: String, CaseIterable, Identifiable {
         // Requiring a Cinematic format during discovery can incorrectly hide the
         // TrueDepth device while the Center Stage front camera effect is active.
         if self == .front {
-            return AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front)
+            let discovery = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.builtInTrueDepthCamera],
+                mediaType: .video,
+                position: .front
+            )
+            return discovery.devices.first
         }
 
         let types: [AVCaptureDevice.DeviceType]
