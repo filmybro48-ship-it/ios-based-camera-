@@ -184,7 +184,7 @@ final class VideoEffects {
             let now = CACurrentMediaTime()
             lock.withLock {
                 latestFaces = detected
-                if !detected.isEmpty { lastFaceTime = now }
+                if !detected.isEmpty { self.lastFaceTime = now }
             }
         }
         let lastFaceTime: Double
