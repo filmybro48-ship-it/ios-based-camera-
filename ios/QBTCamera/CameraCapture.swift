@@ -178,10 +178,17 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             guard #available(iOS 26.0, *), let activeInput = input,
                   activeInput.isCinematicVideoCaptureEnabled else { return }
             let format = activeInput.device.activeFormat
-            guard format.minSimulatedAperture > 0,
-                  format.maxSimulatedAperture >= format.minSimulatedAperture else { return }
-            activeInput.simulatedAperture = Float(value).clamped(format.minSimulatedAperture,
-                                                                  format.maxSimulatedAperture)
+            let minimum = format.minSimulatedAperture
+            let maximum = format.maxSimulatedAperture
+            guard minimum > 0, maximum >= minimum, value.isFinite else { return }
+
+            // Apple requires simulatedAperture to be assigned before Cinematic capture
+            // starts. Stop the running session for this one committed UI change, clamp
+            // against the exact active format, then restart the same capture graph.
+            let wasRunning = session.isRunning
+            if wasRunning { session.stopRunning() }
+            activeInput.simulatedAperture = Float(value).clamped(minimum, maximum)
+            if wasRunning { session.startRunning() }
         }
     }
 
@@ -193,10 +200,13 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 return
             }
             let format = activeInput.device.activeFormat
+            let minimum = format.minSimulatedAperture
+            let maximum = format.maxSimulatedAperture
+            let rangeIsValid = minimum > 0 && maximum >= minimum
             body(Double(activeInput.simulatedAperture),
-                 max(2, Double(format.minSimulatedAperture)),
-                 min(16, Double(format.maxSimulatedAperture)),
-                 activeInput.isCinematicVideoCaptureEnabled)
+                 rangeIsValid ? Double(minimum) : 2,
+                 rangeIsValid ? Double(maximum) : 2,
+                 activeInput.isCinematicVideoCaptureEnabled && rangeIsValid)
         }
     }
 
@@ -210,7 +220,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// Apply the Center Stage front sensor's native aspect-ratio crop without rotating the phone.
     func setFrontFraming(landscape: Bool, completion: ((Bool) -> Void)? = nil) {
         sessionQueue.async { [self] in
-            guard session.isRunning, !cinematicActive, #available(iOS 26.0, *), lens == .front,
+            guard session.isRunning, #available(iOS 26.0, *), lens == .front,
                   let device = input?.device,
                   device.position == .front,
                   device.deviceType == .builtInUltraWideCamera,
@@ -227,7 +237,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// waiting for that callback before startRunning can leave the camera/UI stuck.
     private func applyInitialFrontFraming(lens: CameraLens) {
         if !session.isRunning { session.startRunning() }
-        guard !cinematicActive, #available(iOS 26.0, *), lens == .front,
+        guard #available(iOS 26.0, *), lens == .front,
               let device = input?.device,
               device.deviceType == .builtInUltraWideCamera,
               supportsDynamicFrontFraming(device.activeFormat) else {
@@ -448,15 +458,11 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             depthQueue.async { [weak self] in self?.onDepth?(nil) }
         }
         try applyFormat(preset, to: device, depth: depth, cinematic: cinematic, cinematicFormat: cinematicFormat)
-        if !cinematic, #available(iOS 26.0, *), newInput.isLockedVideoFrameDurationSupported {
-            let duration = CMTime(value: 1, timescale: CMTimeScale(preset.fps))
-            let minimum = device.minSupportedLockedVideoFrameDuration
-            if minimum.isValid && CMTimeCompare(duration, minimum) >= 0 {
-                // iOS 26's input-level lock guarantees the cadence delivered by this input.
-                // The device min/max duration remains configured as a compatible fallback.
-                newInput.activeLockedVideoFrameDuration = duration
-            }
-        }
+        // Do not also set AVCaptureDeviceInput.activeLockedVideoFrameDuration here.
+        // This stream already pins the device's activeVideoMin/MaxFrameDuration below
+        // the device configuration lock. The input-level setter can throw an
+        // NSInvalidArgumentException when the active input configuration doesn't
+        // support locked frame duration, even when the sensor's format supports 120 fps.
         if cinematic {
             guard #available(iOS 26.0, *), let input else {
                 throw CaptureError.cinematicUnavailable("input unavailable after selecting the camera")
