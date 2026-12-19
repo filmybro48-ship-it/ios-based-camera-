@@ -23,6 +23,8 @@ final class VideoEncoder {
     private var keyframeRequested = false
     private var needsReset = false
     private var codec: VideoCodec = .h264
+    /// Invalidates callbacks from an encoder session after a codec/preset change.
+    private var generation: UInt64 = 0
 
     deinit {
         if let session { VTCompressionSessionInvalidate(session) }
@@ -35,6 +37,7 @@ final class VideoEncoder {
             self.fps = fps
             self.bitrate = bitrate
             self.codec = codec
+            generation &+= 1
             bitrateChanged = false
             needsReset = true
         }
@@ -57,7 +60,7 @@ final class VideoEncoder {
     func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime) {
         let width = Int32(CVPixelBufferGetWidth(pixelBuffer))
         let height = Int32(CVPixelBufferGetHeight(pixelBuffer))
-        let (session, forceKeyframe, newBitrate, retired): (VTCompressionSession?, Bool, Int?, VTCompressionSession?) = lock.withLock {
+        let (session, forceKeyframe, newBitrate, retired, frameCodec, frameGeneration): (VTCompressionSession?, Bool, Int?, VTCompressionSession?, VideoCodec, UInt64) = lock.withLock {
             // Rotation changes the buffer size: rebuild so the stream carries the new SPS.
             var retired: VTCompressionSession?
             if self.session == nil || needsReset || size.width != width || size.height != height {
@@ -71,7 +74,7 @@ final class VideoEncoder {
             let updatedBitrate = bitrateChanged ? bitrate : nil
             bitrateChanged = false
             defer { keyframeRequested = false }
-            return (self.session, keyframeRequested, updatedBitrate, retired)
+            return (self.session, keyframeRequested, updatedBitrate, retired, codec, generation)
         }
         if let retired { VTCompressionSessionInvalidate(retired) } // outside the lock: may wait for frames in flight
         guard let session else { return }
@@ -86,7 +89,7 @@ final class VideoEncoder {
                                                      duration: .invalid, frameProperties: properties,
                                                      infoFlagsOut: nil) { [weak self] status, _, sampleBuffer in
             guard status == noErr, let sampleBuffer, let self else { return }
-            self.deliver(sampleBuffer)
+            self.deliver(sampleBuffer, codec: frameCodec, generation: frameGeneration)
         }
         if status == kVTInvalidSessionErr { // happens after the app returns from background
             if let retired = lock.withLock({ takeSession() }) { VTCompressionSessionInvalidate(retired) }
@@ -135,7 +138,10 @@ final class VideoEncoder {
     }
 
     /// AVCC (length-prefixed NAL units) → Annex B (start codes), SPS/PPS in front of keyframes.
-    private func deliver(_ sampleBuffer: CMSampleBuffer) {
+    private func deliver(_ sampleBuffer: CMSampleBuffer, codec frameCodec: VideoCodec, generation frameGeneration: UInt64) {
+        // VT callbacks can arrive after a codec switch. Never send stale H.264 frames after
+        // the PC has been told to initialize its HEVC decoder (or vice versa).
+        guard lock.withLock({ generation == frameGeneration }) else { return }
         guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]]
         let isKeyframe = (attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool) != true
@@ -149,7 +155,7 @@ final class VideoEncoder {
 
         var annexB = Data(capacity: length + 64)
         if isKeyframe, let format = CMSampleBufferGetFormatDescription(sampleBuffer) {
-            appendParameterSets(of: format, to: &annexB)
+            appendParameterSets(of: format, codec: frameCodec, to: &annexB)
         }
         avcc.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
@@ -170,10 +176,10 @@ final class VideoEncoder {
         onEncodedFrame?(annexB, isKeyframe, ptsMicros)
     }
 
-    private func appendParameterSets(of format: CMFormatDescription, to data: inout Data) {
+    private func appendParameterSets(of format: CMFormatDescription, codec frameCodec: VideoCodec, to data: inout Data) {
         var count = 0
         let status: OSStatus
-        if codec == .h264 {
+        if frameCodec == .h264 {
             status = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
                 format, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil,
                 parameterSetCountOut: &count, nalUnitHeaderLengthOut: nil)
@@ -187,7 +193,7 @@ final class VideoEncoder {
             var pointer: UnsafePointer<UInt8>?
             var size = 0
             let result: OSStatus
-            if codec == .h264 {
+            if frameCodec == .h264 {
                 result = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
                     format, parameterSetIndex: index, parameterSetPointerOut: &pointer,
                     parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
