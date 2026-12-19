@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
+#include <optional>
 #include <charconv>
 #include <memory>
 #include <mutex>
@@ -114,6 +116,77 @@ static UINT ReadJsonUInt(std::string_view json, std::string_view key, UINT fallb
 void StreamLoop() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     App& app = *g_app;
+
+    // Keep socket receive/decode independent from GPU presentation and virtual-camera readback.
+    // The render mailbox is intentionally bounded to one pending frame: if the UI/GPU falls behind,
+    // discard stale pictures instead of making the sender build seconds of latency.
+    struct RenderPacket {
+        DecodedFrame frame;
+        DecodedFrame aux;
+        ULONGLONG auxTime = 0;
+    };
+    std::mutex renderMutex;
+    std::condition_variable renderCondition;
+    std::optional<RenderPacket> pendingRender;
+    std::atomic<uint64_t> renderedFrames{0};
+    std::atomic<uint64_t> renderDrops{0};
+    std::atomic<LONG> renderedWidth{0}, renderedHeight{0};
+    std::thread renderThread([&] {
+        while (!app.stop) {
+            std::optional<RenderPacket> packet;
+            {
+                std::unique_lock lock(renderMutex);
+                renderCondition.wait_for(lock, std::chrono::milliseconds(100),
+                                         [&] { return app.stop || pendingRender.has_value(); });
+                if (app.stop) break;
+                if (pendingRender) {
+                    packet = std::move(pendingRender);
+                    pendingRender.reset();
+                }
+            }
+            if (!packet) continue;
+
+            DecodedFrame frame = std::move(packet->frame);
+            BackgroundSettings background;
+            bool backgroundOnPc = false;
+            {
+                std::lock_guard lock(app.backgroundMutex);
+                background = app.background;
+                backgroundOnPc = app.backgroundOnPc;
+            }
+            if (!backgroundOnPc) background.mode = BackgroundSettings::Mode::Off;
+            if (background.mode != BackgroundSettings::Mode::Off || !background.lutPath.empty()) {
+                const LONG frameW = frame.visible.right - frame.visible.left;
+                const LONG frameH = frame.visible.bottom - frame.visible.top;
+                const LONG auxHalfW = (packet->aux.visible.right - packet->aux.visible.left) / 2;
+                const LONG auxH = packet->aux.visible.bottom - packet->aux.visible.top;
+                const bool auxFresh = packet->aux.texture && GetTickCount64() - packet->auxTime < 500 &&
+                                      (frameW >= frameH) == (auxHalfW >= auxH);
+                const DecodedFrame* aux = auxFresh ? &packet->aux : nullptr;
+                DecodedFrame composited;
+                if (app.pipeline.Composite(frame, aux, background, composited) == S_OK)
+                    frame = std::move(composited);
+            }
+
+            const HRESULT present = app.pipeline.Present(&frame);
+            if (FAILED(present)) {
+                qbt::Log("render: preview failed 0x%08lx", present);
+                continue;
+            }
+            if (app.cameraOutput.CameraInUse()) {
+                UINT cameraWidth = 0, cameraHeight = 0;
+                app.cameraOutput.RequestedSize(cameraWidth, cameraHeight);
+                const HRESULT cameraStatus = app.pipeline.RenderNV12(
+                    frame, cameraWidth, cameraHeight, [&](const uint8_t* data, UINT pitch) {
+                        app.cameraOutput.Write(data, pitch, cameraWidth, cameraHeight);
+                    });
+                if (FAILED(cameraStatus)) qbt::Log("render: virtual camera conversion failed 0x%08lx", cameraStatus);
+            }
+            renderedWidth.store(frame.visible.right - frame.visible.left);
+            renderedHeight.store(frame.visible.bottom - frame.visible.top);
+            renderedFrames.fetch_add(1);
+        }
+    });
     H264Decoder decoder;
     H264Decoder auxDecoder; // the phone's matte stream for PC-side background effects
     bool activeHevc = false;
@@ -153,7 +226,7 @@ void StreamLoop() {
         uint32_t framesReceived = 0;
         bool phonePaused = false;
         ULONGLONG pausedKeepAlive = 0;
-        int framesShown = 0;
+        uint32_t decodedFrames = 0;
         size_t bytes = 0;
         ULONGLONG windowStart = GetTickCount64();
         LONG width = 0, height = 0;
@@ -237,54 +310,38 @@ void StreamLoop() {
             DecodedFrame frame;
             const HRESULT hr = decoder.Decode(payload.data(), payload.size(), static_cast<LONGLONG>(header.ptsMicros) * 10, frame);
             if (hr == S_OK) {
-                BackgroundSettings background;
-                bool backgroundOnPc;
-                {
-                    std::lock_guard lock(app.backgroundMutex);
-                    background = app.background;
-                    backgroundOnPc = app.backgroundOnPc;
-                }
-                // The phone did the background itself: only the PC's color grade (LUT) may still apply.
-                if (!backgroundOnPc) background.mode = BackgroundSettings::Mode::Off;
-                if (background.mode != BackgroundSettings::Mode::Off || !background.lutPath.empty()) {
-                    // The matte for this very frame arrives just before it (same timestamp) and must match orientation.
-                    const LONG frameW = frame.visible.right - frame.visible.left;
-                    const LONG frameH = frame.visible.bottom - frame.visible.top;
-                    const LONG auxHalfW = (latestAux.visible.right - latestAux.visible.left) / 2;
-                    const LONG auxH = latestAux.visible.bottom - latestAux.visible.top;
-                    const bool auxFresh = latestAux.texture && GetTickCount64() - latestAuxTime < 500 &&
-                                          (frameW >= frameH) == (auxHalfW >= auxH);
-                    const DecodedFrame* aux = auxFresh ? &latestAux : nullptr;
-                    DecodedFrame composited;
-                    if (app.pipeline.Composite(frame, aux, background, composited) == S_OK) frame = std::move(composited);
-                }
-                app.pipeline.Present(&frame);
-                if (app.cameraOutput.CameraInUse()) {
-                    UINT cameraWidth = 0, cameraHeight = 0;
-                    app.cameraOutput.RequestedSize(cameraWidth, cameraHeight);
-                    app.pipeline.RenderNV12(frame, cameraWidth, cameraHeight, [&](const uint8_t* data, UINT pitch) {
-                        app.cameraOutput.Write(data, pitch, cameraWidth, cameraHeight);
-                    });
-                }
                 width = frame.visible.right - frame.visible.left;
                 height = frame.visible.bottom - frame.visible.top;
-                ++framesShown;
+                ++decodedFrames;
+                RenderPacket packet;
+                packet.frame = std::move(frame);
+                packet.aux = latestAux; // COM references keep the matching matte texture alive.
+                packet.auxTime = latestAuxTime;
+                {
+                    std::lock_guard lock(renderMutex);
+                    if (pendingRender) renderDrops.fetch_add(1);
+                    pendingRender = std::move(packet);
+                }
+                renderCondition.notify_one();
             } else if (FAILED(hr)) {
                 qbt::Log("decode failed 0x%08lx", hr);
             }
-            // Ack after the frame is on screen: if we fall behind, the phone slows down instead of queueing.
+            // Ack once the frame is decoded and accepted by the bounded render mailbox.
+            // Presentation and virtual-camera work can no longer throttle capture/encoding.
             if (!app.link.SendAck(++framesReceived)) break;
 
             const ULONGLONG now = GetTickCount64();
             if (now - windowStart >= 1000) {
                 const double seconds = (now - windowStart) / 1000.0;
                 HostStatus status = MakeStatus(phonePaused ? HostStatus::Phase::Paused : HostStatus::Phase::Connected, route, usb);
-                status.width = width;
-                status.height = height;
-                status.fps = framesShown / seconds;
+                status.width = renderedWidth.load() > 0 ? renderedWidth.load() : width;
+                status.height = renderedHeight.load() > 0 ? renderedHeight.load() : height;
+                status.decodeFPS = decodedFrames / seconds;
+                status.fps = renderedFrames.exchange(0) / seconds;
+                status.renderDrops = renderDrops.exchange(0);
                 status.megabits = bytes * 8 / seconds / 1e6;
                 SetStatus(status);
-                framesShown = 0;
+                decodedFrames = 0;
                 bytes = 0;
                 windowStart = now;
             }
@@ -294,6 +351,8 @@ void StreamLoop() {
         PostMessageW(app.window, kDisconnectedMessage, 0, 0);
         qbt::Log("stream ended");
     }
+    renderCondition.notify_all();
+    if (renderThread.joinable()) renderThread.join();
     CoUninitialize();
 }
 
