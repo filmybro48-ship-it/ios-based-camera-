@@ -187,10 +187,19 @@ enum CameraLens: String, CaseIterable, Identifiable {
             }
         }
 
-        let selectedDevice = depthMode ? depthDevice : device
-        guard let selectedDevice else { return [] }
-        return Self.supportedFrameRates(on: selectedDevice, lens: self, resolution: resolution,
-                                         depth: depthMode)
+        guard let standardDevice = device else { return [] }
+        guard depthMode else {
+            return Self.supportedFrameRates(on: standardDevice, lens: self, resolution: resolution)
+        }
+
+        // CameraCapture selects the depth graph only when that exact resolution/FPS
+        // has a compatible depth format; otherwise it falls back to the normal sensor.
+        // Advertise the union so the UI doesn't hide valid Standard rates in Depth mode.
+        let standardRates = Self.supportedFrameRates(on: standardDevice, lens: self, resolution: resolution)
+        let depthRates = depthDevice.map {
+            Self.supportedFrameRates(on: $0, lens: self, resolution: resolution, depth: true)
+        } ?? []
+        return Set(standardRates + depthRates).sorted()
     }
 
     /// The same camera with a depth sensor next to it: LiDAR behind the main camera,
