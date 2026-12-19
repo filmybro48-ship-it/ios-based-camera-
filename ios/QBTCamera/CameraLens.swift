@@ -1,11 +1,19 @@
 import AVFoundation
 
+/// A Cinematic-capable device and a format discovered on that exact device.
+struct CinematicCameraSelection {
+    let device: AVCaptureDevice
+    let format: AVCaptureDevice.Format
+}
+
 /// Physical cameras the phone UI and the PC can pick. Raw values are the wire names.
 enum CameraLens: String, CaseIterable, Identifiable {
     case ultraWide = "ultrawide"
     case wide
     case telephoto = "tele"
     case front
+
+    static let cinematicMaximumFPS = 30
 
     var id: String { rawValue }
 
@@ -36,43 +44,60 @@ enum CameraLens: String, CaseIterable, Identifiable {
         case .telephoto:
             return AVCaptureDevice.default(.builtInTelephotoCamera, for: .video, position: .back)
         case .front:
-            // Apple documents the iPhone 17 Center Stage selfie camera as the
-            // front-facing builtInUltraWideCamera. Prefer it explicitly so its
-            // native dynamic 9:16 / 16:9 framing formats are actually selected.
+            // iPhone 17's Center Stage selfie camera is exposed as builtInUltraWideCamera.
             return AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .front)
                 ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
         }
     }
 
-    /// Native Cinematic capture is only available through the dual-wide rear camera
-    /// and TrueDepth front camera. Do not silently substitute an unrelated lens.
-    var cinematicDevice: AVCaptureDevice? {
-        guard #available(iOS 26.0, *) else { return nil }
-        // Resolve front TrueDepth directly. Format support is checked later, after
-        // Center Stage has been disabled and the capture session is reconfigured.
-        // Requiring a Cinematic format during discovery can incorrectly hide the
-        // TrueDepth device while the Center Stage front camera effect is active.
-        if self == .front {
-            let discovery = AVCaptureDevice.DiscoverySession(
-                deviceTypes: [.builtInTrueDepthCamera],
-                mediaType: .video,
-                position: .front
-            )
-            return discovery.devices.first
-        }
+    /// Discover every plausible Cinematic camera for this physical side.
+    /// The front implementation deliberately scans both Center Stage Ultra Wide and TrueDepth:
+    /// the device that exposes the requested Cinematic format varies by iPhone generation.
+    var cinematicDevices: [AVCaptureDevice] {
+        guard #available(iOS 26.0, *) else { return [] }
 
+        let position: AVCaptureDevice.Position
         let types: [AVCaptureDevice.DeviceType]
         switch self {
+        case .front:
+            position = .front
+            types = [.builtInUltraWideCamera, .builtInTrueDepthCamera, .builtInWideAngleCamera]
         case .wide:
+            position = .back
             types = [.builtInDualWideCamera, .builtInTripleCamera, .builtInDualCamera, .builtInWideAngleCamera]
         default:
-            return nil
+            return []
         }
-        let devices = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .back).devices
-        for type in types {
-            if let device = devices.first(where: { $0.deviceType == type }),
-               device.formats.contains(where: { $0.isCinematicVideoCaptureSupported }) {
-                return device
+
+        let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: position)
+        let rank = Dictionary(uniqueKeysWithValues: types.enumerated().map { ($1, $0) })
+        return discovery.devices.sorted {
+            (rank[$0.deviceType] ?? Int.max) < (rank[$1.deviceType] ?? Int.max)
+        }
+    }
+
+    /// Select a matching device/format pair together. Never take a format from one camera
+    /// and apply it to another. Cinematic's own frame-rate range is authoritative and maxes
+    /// out at 30 fps; a 60 fps Standard preset therefore probes Cinematic at 30 fps.
+    func cinematicSelection(for preset: StreamPreset) -> CinematicCameraSelection? {
+        guard #available(iOS 26.0, *) else { return nil }
+        guard self == .front || self == .wide else { return nil }
+
+        let (width, height) = preset.dimensions
+        let requestedFPS = Double(min(preset.fps, Self.cinematicMaximumFPS))
+        for device in cinematicDevices {
+            let candidates = device.formats.filter { format in
+                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                guard dimensions.width == width, dimensions.height == height,
+                      format.isCinematicVideoCaptureSupported,
+                      let range = format.videoFrameRateRangeForCinematicVideo else { return false }
+                return range.minFrameRate <= requestedFPS && requestedFPS <= range.maxFrameRate
+            }
+            if let format = candidates.min(by: { left, right in
+                if left.isVideoBinned != right.isVideoBinned { return !left.isVideoBinned }
+                return left.videoFieldOfView > right.videoFieldOfView
+            }) {
+                return CinematicCameraSelection(device: device, format: format)
             }
         }
         return nil
