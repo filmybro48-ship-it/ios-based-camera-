@@ -546,7 +546,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         } else {
             dynamicFrontFormat = nil
         }
-        let dynamicFront = dynamicFrontFormat != nil
+        let prefersDynamicFront = dynamicFrontFormat != nil
 
         let candidates: [AVCaptureDevice.Format]
         if cinematic {
@@ -613,6 +613,16 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 throw CaptureError.cinematicUnavailable("no selected Cinematic format supports \(preset.fps) fps")
             }
             throw CaptureError.formatUnavailable
+        }
+
+        // A front Cinematic format may itself be a square Center Stage format.
+        // Use dynamic cropping only when the exact chosen active format advertises
+        // both portrait and landscape ratios.
+        let dynamicFront: Bool
+        if #available(iOS 26.0, *), lens == .front, !depth {
+            dynamicFront = supportsDynamicFrontFraming(format)
+        } else {
+            dynamicFront = false
         }
 
         try device.lockForConfiguration()
