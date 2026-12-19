@@ -205,53 +205,56 @@ struct ContentView: View {
     }
 
     private var lensRow: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 2) {
-                ForEach(CameraLens.available) { lens in
-                    let selected = engine.lens == lens
-                    Button {
-                        withAnimation(Self.spring) { engine.lens = lens }
-                    } label: {
-                        Text(lens.title)
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(selected ? .white : .white.opacity(0.65))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background {
-                                if selected {
-                                    // The highlight slides from lens to lens.
-                                    Capsule()
-                                        .fill(Palette.accent.opacity(0.85))
-                                        .matchedGeometryEffect(id: "lens", in: lensSelection)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                HStack(spacing: 2) {
+                    ForEach(CameraLens.available) { lens in
+                        let selected = engine.lens == lens
+                        Button {
+                            withAnimation(Self.spring) { engine.lens = lens }
+                        } label: {
+                            Text(lens.title)
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(selected ? .white : .white.opacity(0.65))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background {
+                                    if selected {
+                                        Capsule()
+                                            .fill(Palette.accent.opacity(0.85))
+                                            .matchedGeometryEffect(id: "lens", in: lensSelection)
+                                    }
                                 }
-                            }
+                        }
+                        .buttonStyle(PressableStyle())
                     }
-                    .buttonStyle(PressableStyle())
+                }
+                .padding(3)
+                .glass(in: Capsule())
+
+                if engine.cameraState.zoom > 1.01 {
+                    Text(String(format: "%.1f×", engine.cameraState.zoom))
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .contentTransition(.numericText(value: engine.cameraState.zoom))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .glass(in: Capsule())
+                        .transition(.scale.combined(with: .opacity))
+                }
+
+                GlassIconButton(systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                                active: engine.effectSettings.mirror) {
+                    var settings = engine.effectSettings
+                    settings.mirror.toggle()
+                    engine.updateEffects(settings)
+                }
+                GlassIconButton(systemImage: "rotate.right", active: engine.orientation != .auto) {
+                    engine.orientation = nextOrientation
                 }
             }
-            .padding(3)
-            .glass(in: Capsule())
-
-            if engine.cameraState.zoom > 1.01 {
-                Text(String(format: "%.1f×", engine.cameraState.zoom))
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .contentTransition(.numericText(value: engine.cameraState.zoom))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .glass(in: Capsule())
-                    .transition(.scale.combined(with: .opacity))
-            }
-            Spacer(minLength: 0)
-            GlassIconButton(systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right",
-                            active: engine.effectSettings.mirror) {
-                var settings = engine.effectSettings
-                settings.mirror.toggle()
-                engine.updateEffects(settings)
-            }
-            GlassIconButton(systemImage: "rotate.right", active: engine.orientation != .auto) {
-                engine.orientation = nextOrientation
-            }
+            .padding(.horizontal, 1)
         }
+        .frame(maxWidth: .infinity)
         .animation(Self.spring, value: engine.cameraState.zoom > 1.01)
         .animation(.snappy, value: engine.cameraState.zoom)
     }
