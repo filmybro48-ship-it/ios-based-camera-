@@ -5,6 +5,8 @@
 #include <wmcodecdsp.h>
 
 HRESULT H264Decoder::Initialize(ID3D11Device* device, bool hevc) {
+    // A codec switch must not leave the old MFT, DXGI manager, or output-type state alive.
+    Shutdown();
     RETURN_IF_FAILED(MFCreateDXGIDeviceManager(&resetToken_, &deviceManager_));
     RETURN_IF_FAILED(deviceManager_->ResetDevice(device, resetToken_));
     ComPtr<IMFMediaType> input;
@@ -24,19 +26,32 @@ HRESULT H264Decoder::Initialize(ID3D11Device* device, bool hevc) {
                  hevc ? "HEVC" : "H.264");
         return FAILED(enumStatus) ? enumStatus : MF_E_TOPO_CODEC_NOT_FOUND;
     }
-    HRESULT activateStatus = activations[0]->ActivateObject(IID_PPV_ARGS(&decoder_));
+    HRESULT activateStatus = MF_E_UNSUPPORTED_D3D_TYPE;
+    // MFTEnumEx can return a software decoder before the DXVA-capable transform.
+    // Select a transform that explicitly supports D3D11 surfaces.
+    for (UINT32 i = 0; i < activationCount; ++i) {
+        ComPtr<IMFTransform> candidate;
+        const HRESULT candidateStatus = activations[i]->ActivateObject(IID_PPV_ARGS(&candidate));
+        if (FAILED(candidateStatus)) continue;
+        ComPtr<IMFAttributes> candidateAttributes;
+        if (FAILED(candidate->GetAttributes(&candidateAttributes))) continue;
+        UINT32 d3d11Aware = FALSE;
+        candidateAttributes->GetUINT32(MF_SA_D3D11_AWARE, &d3d11Aware);
+        if (d3d11Aware) {
+            decoder_ = candidate;
+            activateStatus = S_OK;
+            break;
+        }
+    }
     for (UINT32 i = 0; i < activationCount; ++i) activations[i]->Release();
     CoTaskMemFree(activations);
-    RETURN_IF_FAILED(activateStatus);
+    if (FAILED(activateStatus)) {
+        qbt::Log("decoder: no D3D11-aware %s transform found", hevc ? "HEVC" : "H.264");
+        return activateStatus;
+    }
 
     ComPtr<IMFAttributes> attributes;
     RETURN_IF_FAILED(decoder_->GetAttributes(&attributes));
-    UINT32 d3d11Aware = FALSE;
-    attributes->GetUINT32(MF_SA_D3D11_AWARE, &d3d11Aware);
-    if (!d3d11Aware) {
-        qbt::Log("decoder: H.264 decoder is not D3D11 aware");
-        return MF_E_UNSUPPORTED_D3D_TYPE;
-    }
     attributes->SetUINT32(MF_LOW_LATENCY, TRUE); // emit each frame immediately, no reorder buffering
     RETURN_IF_FAILED(decoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(deviceManager_.Get())));
 
@@ -131,4 +146,17 @@ HRESULT H264Decoder::Drain(DecodedFrame& frame, bool& produced) {
 
 void H264Decoder::Flush() {
     if (decoder_) decoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+}
+
+void H264Decoder::Shutdown() {
+    if (decoder_) {
+        decoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        decoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+        decoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+    }
+    decoder_.Reset();
+    deviceManager_.Reset();
+    resetToken_ = 0;
+    outputConfigured_ = false;
+    visible_ = {};
 }

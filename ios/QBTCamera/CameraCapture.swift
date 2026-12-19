@@ -276,11 +276,22 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
         try applyFormat(preset, to: device, depth: depth, cinematic: cinematic)
         if cinematic {
-            guard #available(iOS 26.0, *), let input, input.isCinematicVideoCaptureSupported else {
+            guard #available(iOS 26.0, *), let input else {
+                throw CaptureError.cinematicUnavailable
+            }
+            // Cinematic and depth output are mutually exclusive. The depth output was removed
+            // above before enabling the Cinematic render pipeline.
+            guard !session.outputs.contains(depthOutput),
+                  device.activeFormat.isCinematicVideoCaptureSupported else {
                 throw CaptureError.cinematicUnavailable
             }
             input.isCinematicVideoCaptureEnabled = true
+            guard input.isCinematicVideoCaptureEnabled else {
+                throw CaptureError.cinematicUnavailable
+            }
             input.simulatedAperture = device.activeFormat.defaultSimulatedAperture
+            // Cinematic requires Apple's full metadata set; face-only metadata is not sufficient.
+            metadataOutput.metadataObjectTypes = metadataOutput.requiredMetadataObjectTypesForCinematicVideoCapture
         }
         presetFPS = preset.fps
         pressureObservation = device.observe(\.systemPressureState, options: [.new]) { [weak self] device, _ in
@@ -296,13 +307,14 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 connection.isVideoMirrored = false
             }
         }
-        if session.outputs.contains(metadataOutput), metadataOutput.availableMetadataObjectTypes.contains(.face) {
+        if cinematic {
+            // Do not overwrite the Cinematic metadata requirements with [.face].
+            videoQueue.async { [weak self] in self?.onFaces?(nil) }
+        } else if session.outputs.contains(metadataOutput), metadataOutput.availableMetadataObjectTypes.contains(.face) {
             metadataOutput.metadataObjectTypes = [.face]
             videoQueue.async { [weak self] in self?.onFaces?([]) }
         } else {
-            if session.outputs.contains(metadataOutput) {
-                metadataOutput.metadataObjectTypes = []
-            }
+            if session.outputs.contains(metadataOutput) { metadataOutput.metadataObjectTypes = [] }
             videoQueue.async { [weak self] in self?.onFaces?(nil) }
         }
         trackRotation(of: device)
@@ -328,7 +340,6 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         return device.formats.contains { format in
             let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
             return dimensions.width == width && dimensions.height == height
-                && CMFormatDescriptionGetMediaSubType(format.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
                 && format.isCinematicVideoCaptureSupported
                 && format.videoSupportedFrameRateRanges.contains {
                     $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
@@ -338,10 +349,16 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     private func applyFormat(_ preset: StreamPreset, to device: AVCaptureDevice, depth: Bool, cinematic: Bool) throws {
         let candidates = device.formats.filter { format in
-            Self.matches(format, preset, depth: depth) && (!cinematic || {
-                if #available(iOS 26.0, *) { return format.isCinematicVideoCaptureSupported }
-                return false
-            }())
+            if cinematic {
+                guard #available(iOS 26.0, *), format.isCinematicVideoCaptureSupported else { return false }
+                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                let (width, height) = preset.dimensions
+                return dimensions.width == width && dimensions.height == height
+                    && format.videoSupportedFrameRateRanges.contains {
+                        $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
+                    }
+            }
+            return Self.matches(format, preset, depth: depth)
         }
         if cinematic && candidates.isEmpty { throw CaptureError.cinematicUnavailable }
         // Prefer the exact 16:9 size; a 4:3 depth format only when that's all there is.

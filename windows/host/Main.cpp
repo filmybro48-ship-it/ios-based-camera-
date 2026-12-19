@@ -162,10 +162,17 @@ void StreamLoop() {
                         const HRESULT auxStatus = auxDecoder.Initialize(app.pipeline.Device(), requestedHevc);
                         if (SUCCEEDED(videoStatus) && SUCCEEDED(auxStatus)) {
                             activeHevc = requestedHevc;
-                            qbt::Log("stream: switched to %s", activeHevc ? "HEVC" : "H.264");
+                            decoder.Flush();
+                            auxDecoder.Flush();
+                            app.link.SendCommand("{\\"cmd\\":\\"keyframe\\"}");
+                            qbt::Log("stream: switched to %s; requested fresh keyframe", activeHevc ? "HEVC" : "H.264");
                         } else {
                             qbt::Log("stream: %s decoder unavailable (video 0x%08X, aux 0x%08X)",
                                      requestedHevc ? "HEVC" : "H.264", videoStatus, auxStatus);
+                            // Keep both streams on one codec. If HEVC is unavailable, ask the
+                            // iPhone to fall back rather than leaving a half-switched decoder pair.
+                            if (requestedHevc) app.link.SendCommand("{\\"cmd\\":\\"codec\\",\\"value\\":\\"h264\\"}");
+                            else app.link.SendCommand("{\\"cmd\\":\\"codec\\",\\"value\\":\\"hevc\\"}");
                         }
                     }
                     const bool paused = text.find("\"paused\":true") != std::string_view::npos;

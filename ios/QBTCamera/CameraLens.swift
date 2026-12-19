@@ -32,18 +32,41 @@ enum CameraLens: String, CaseIterable, Identifiable {
         case .ultraWide: AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
         case .wide: AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
         case .telephoto: AVCaptureDevice.default(.builtInTelephotoCamera, for: .video, position: .back)
-        case .front: AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+        case .front:
+            // iPhone 17 front Center Stage camera is exposed as builtInUltraWideCamera.
+            // Fall back to the traditional wide-angle front camera on older devices.
+            let discovery = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.builtInUltraWideCamera, .builtInWideAngleCamera],
+                mediaType: .video, position: .front)
+            discovery.devices.first ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
         }
     }
 
     /// Native Cinematic capture is only available through the dual-wide rear camera
     /// and TrueDepth front camera. Do not silently substitute an unrelated lens.
     var cinematicDevice: AVCaptureDevice? {
+        let position: AVCaptureDevice.Position
+        let types: [AVCaptureDevice.DeviceType]
         switch self {
-        case .wide: AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
-        case .front: AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front)
-        default: nil
+        case .wide:
+            position = .back
+            types = [.builtInDualWideCamera, .builtInTripleCamera, .builtInDualCamera, .builtInWideAngleCamera]
+        case .front:
+            position = .front
+            // Cinematic front capture uses the TrueDepth path where available; some devices
+            // expose the compatible front stream through the wide-angle device instead.
+            types = [.builtInTrueDepthCamera, .builtInWideAngleCamera]
+        default:
+            return nil
         }
+        let devices = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: position).devices
+        for type in types {
+            if let device = devices.first(where: { $0.deviceType == type }),
+               device.formats.contains(where: { $0.isCinematicVideoCaptureSupported }) {
+                return device
+            }
+        }
+        return nil
     }
 
     /// The same camera with a depth sensor next to it: LiDAR behind the main camera,

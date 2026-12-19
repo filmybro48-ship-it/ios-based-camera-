@@ -12,6 +12,8 @@ public:
     HRESULT Decode(const uint8_t* data, size_t size, LONGLONG timeHns, DecodedFrame& frame);
     /// Drops queued data, e.g. after reconnecting to the phone.
     void Flush();
+    /// Fully releases the previous transform before changing H.264/HEVC input types.
+    void Shutdown();
 
 private:
     HRESULT ConfigureOutput();
