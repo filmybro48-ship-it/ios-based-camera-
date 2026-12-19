@@ -33,6 +33,7 @@ struct CameraUIState: Equatable {
     var manualFocus = true
     var cinematicAvailable = false
     var frontFramingAvailable = false
+    var highFrameRateEnabled = false
     var supportedFrameRates = StreamPreset.defaultFrameRates
     var captureFPS = 0.0
     var captureDroppedFrames = 0
@@ -77,6 +78,7 @@ struct CameraUIState: Equatable {
         manualFocus = flag(caps, "manualFocus", true)
         cinematicAvailable = flag(caps, "cinematicAvailable", false)
         frontFramingAvailable = flag(caps, "frontFramingAvailable", false)
+        highFrameRateEnabled = flag(caps, "highFrameRateEnabled", false)
         if let advertised = caps["frameRates"] as? String {
             let frameRateList = advertised.split(separator: ",")
                 .compactMap { Int($0) }
