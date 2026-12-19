@@ -183,6 +183,7 @@ struct ContentView: View {
                 Picker("Capture mode", selection: $engine.captureMode) {
                     ForEach(CaptureMode.allCases) { mode in
                         Text(mode.title).tag(mode)
+                            .disabled(mode == .cinematic && !engine.cameraState.cinematicAvailable)
                     }
                 }
                 .pickerStyle(.segmented)
