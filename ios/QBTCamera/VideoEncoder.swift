@@ -25,6 +25,7 @@ final class VideoEncoder {
     private var codec: VideoCodec = .h264
     /// Invalidates callbacks from an encoder session after a codec/preset change.
     private var generation: UInt64 = 0
+    private var outputSuspended = false
 
     deinit {
         if let session { VTCompressionSessionInvalidate(session) }
@@ -38,8 +39,17 @@ final class VideoEncoder {
             self.bitrate = bitrate
             self.codec = codec
             generation &+= 1
+            outputSuspended = false
             bitrateChanged = false
             needsReset = true
+        }
+    }
+
+    /// Prevents old-codec frames escaping while the PC is being told about a codec change.
+    func suspendOutputForReconfiguration() {
+        lock.withLock {
+            generation &+= 1
+            outputSuspended = true
         }
     }
 
@@ -60,7 +70,8 @@ final class VideoEncoder {
     func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime) {
         let width = Int32(CVPixelBufferGetWidth(pixelBuffer))
         let height = Int32(CVPixelBufferGetHeight(pixelBuffer))
-        let (session, forceKeyframe, newBitrate, retired, frameCodec, frameGeneration): (VTCompressionSession?, Bool, Int?, VTCompressionSession?, VideoCodec, UInt64) = lock.withLock {
+        let (session, forceKeyframe, newBitrate, retired, frameCodec, frameGeneration): (VTCompressionSession?, Bool, Int?, VTCompressionSession?, VideoCodec, UInt64)? = lock.withLock {
+            guard !outputSuspended else { return nil }
             // Rotation changes the buffer size: rebuild so the stream carries the new SPS.
             var retired: VTCompressionSession?
             if self.session == nil || needsReset || size.width != width || size.height != height {
@@ -76,6 +87,7 @@ final class VideoEncoder {
             defer { keyframeRequested = false }
             return (self.session, keyframeRequested, updatedBitrate, retired, codec, generation)
         }
+        guard let (session, forceKeyframe, newBitrate, retired, frameCodec, frameGeneration) else { return }
         if let retired { VTCompressionSessionInvalidate(retired) } // outside the lock: may wait for frames in flight
         guard let session else { return }
         if let newBitrate {
