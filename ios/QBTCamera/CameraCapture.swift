@@ -67,7 +67,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var rotationObservation: NSKeyValueObservation?
     private var pressureObservation: NSKeyValueObservation?
-    /// Frame rate the preset asks for; lowered while the iPhone is under thermal pressure.
+    /// Requested frame cadence. Pressure is reported separately; it never silently rewrites this target.
     private var presetFPS = 30
     private let frameClock = NSLock()
     private var lastFrameTime = CACurrentMediaTime()
@@ -408,6 +408,15 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             depthQueue.async { [weak self] in self?.onDepth?(nil) }
         }
         try applyFormat(preset, to: device, depth: depth, cinematic: cinematic)
+        if #available(iOS 26.0, *), newInput.isLockedVideoFrameDurationSupported {
+            let duration = CMTime(value: 1, timescale: CMTimeScale(preset.fps))
+            let minimum = newInput.minSupportedLockedVideoFrameDuration
+            if minimum.isValid && CMTimeCompare(duration, minimum) >= 0 {
+                // iOS 26's input-level lock guarantees the cadence delivered by this input.
+                // The device min/max duration remains configured as a compatible fallback.
+                newInput.activeLockedVideoFrameDuration = duration
+            }
+        }
         if cinematic {
             guard #available(iOS 26.0, *), let input else {
                 throw CaptureError.cinematicUnavailable("input unavailable after selecting the camera")
