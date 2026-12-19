@@ -165,6 +165,8 @@ final class StreamEngine: ObservableObject {
     private var started = false
     private var secondsWithoutDrops = 0
     private var noticeTask: Task<Void, Never>?
+    /// Heavy device capabilities are cached on reconfiguration, not recomputed on each live-state tick.
+    private var cachedCameraCapabilities: [String: Any] = [:]
 
     /// Where the portrait effect gets its depth from, for the Background panel.
     var depthLabel: String {
