@@ -217,10 +217,10 @@ final class StreamEngine: ObservableObject {
                         var compatiblePreset = self.preset
                         compatiblePreset.fps = 30
                         self.preset = compatiblePreset
-                        self.showNotice("This Cinematic format is limited to 30 fps. Switched to 30 fps.")
+                        self.showNotice("\(error.localizedDescription). Retrying Cinematic at 30 fps.")
                     } else {
                         self.captureMode = .standard
-                        self.showNotice("Cinematic isn't supported at this resolution or lens. Standard mode restored.")
+                        self.showNotice("\(error.localizedDescription). Standard mode restored.")
                     }
                 }
             }
