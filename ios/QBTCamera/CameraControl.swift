@@ -99,8 +99,8 @@ enum CameraControl {
         let apertureMin: Double
         let apertureMax: Double
         if #available(iOS 26.0, *) {
-            apertureMin = finite(format.minSimulatedAperture)
-            apertureMax = finite(format.maxSimulatedAperture)
+            apertureMin = max(2, finite(format.minSimulatedAperture))
+            apertureMax = min(16, finite(format.maxSimulatedAperture))
         } else {
             apertureMin = 2
             apertureMax = 16
