@@ -748,7 +748,8 @@ void StudioUi::DrawControlStrip(Rect area) {
     tile(0, kIconTimer, kGreen, L"Latency", roundTripMillis_ >= 0 && live ? WideFormat(L"%.0f ms", roundTripMillis_) : L"—",
          roundTripMillis_ < 80 ? palette_.text : kAmber);
     tile(1, kIconPulse, kCyan, L"Stream", live ? WideFormat(L"%.1f Mbps", status_.megabits) : L"—", palette_.text);
-    tile(2, kIconVideo, kBlue, L"Frames", live ? WideFormat(L"%.0f fps", status_.fps) : L"—", palette_.text);
+    tile(2, kIconVideo, kBlue, L"Capture / Encode / PC", live ? WideFormat(L"%.0f / %.0f / %.0f", captureFPS_, encodedFPS_, status_.fps) : L"—",
+         live && (captureFPS_ + 2 < 60 || encodedFPS_ + 2 < 60) ? kAmber : palette_.text);
     std::wstring heat = L"—";
     Color heatColor = palette_.text;
     if (connected_ && thermal_ == "nominal") heat = L"Normal";
@@ -1678,6 +1679,8 @@ void StudioUi::OnState(const JsonObject& state) {
     if (!RecentlyTouched(Group::Framing)) frontFramingLandscape_ = state.Bool("frontFramingLandscape", false);
     captureFPS_ = state.Number("captureFPS");
     captureDroppedFrames_ = static_cast<int>(state.Number("captureDroppedFrames"));
+    encodedFPS_ = state.Number("encodedFPS");
+    encodeFailures_ = static_cast<int>(state.Number("encodeFailures"));
     if (!RecentlyTouched(Group::Torch)) torch_ = std::clamp(state.Number("torch"), 0.0, 1.0);
     torchAvailable_ = state.Bool("torchAvailable", true);
     if (!RecentlyTouched(Group::Effects) && state.Has("blur")) {
