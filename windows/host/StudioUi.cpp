@@ -73,6 +73,7 @@ enum : int {
     kBackdropImage = 200, kLutLoad, kLutStrength, kLutRemove, kPrompterEdit,
     kCaptureModeBase = 220, kCodecBase = 230,
     kFrontPortrait = 240, kFrontLandscape, kZoomPresetBase = 250, kFramingQuick = 260,
+    kHighFrameRate = 270, kAperture = 271,
     // Animation slots that aren't widgets.
     kTabIndicatorX = 5000, kLensIndicatorX, kLensIndicatorWidth, kScroll, kThemeBlend,
 };
@@ -837,8 +838,24 @@ float StudioUi::CameraTab(float x, float y, float width) {
     bool changed = false, toggled = false;
 
     {
-        const Rect group = Platter(x, y, width, kSwitchRow + kSliderRow * 3, L"Exposure");
-        float row = SwitchRow(kExposureAuto, x, group.top, width, L"Automatic", exposureAuto_, connected_ && manualExposure_, toggled);
+        const bool showAperture = captureMode_ == "cinematic"
+            && minSimulatedAperture_ > 0.0 && maxSimulatedAperture_ > minSimulatedAperture_;
+        const Rect group = Platter(x, y, width,
+                                   kSwitchRow + kSliderRow * (3 + (showAperture ? 1 : 0)), L"Exposure");
+        float row = group.top;
+        if (showAperture) {
+            const double aperture = minSimulatedAperture_
+                + (maxSimulatedAperture_ - minSimulatedAperture_) * aperturePosition_;
+            row = SliderRow(kAperture, ix, row, iw, L"Cinematic aperture",
+                            WideFormat(L"ƒ/%.1f", aperture), aperturePosition_, connected_, changed);
+            if (changed) {
+                const double requested = minSimulatedAperture_
+                    + (maxSimulatedAperture_ - minSimulatedAperture_) * aperturePosition_;
+                Queue(Group::Exposure, Format(R"({"cmd":"aperture","value":%.2f})", requested));
+            }
+            Separator(ix, row, iw + kRowPad);
+        }
+        row = SwitchRow(kExposureAuto, x, row, width, L"Automatic", exposureAuto_, connected_ && manualExposure_, toggled);
         if (toggled) SendExposure();
         Separator(ix, row, iw + kRowPad);
         row = SliderRow(kIso, ix, row, iw, L"ISO", WideFormat(L"%.0f", IsoAt(iso_)), iso_, connected_ && manualExposure_, changed);
@@ -1202,10 +1219,18 @@ float StudioUi::StreamTab(float x, float y, float width) {
         const size_t fpsCount = std::max<size_t>(1, frameRates_.size());
         const size_t fpsColumns = std::min<size_t>(4, fpsCount);
         const size_t fpsRows = (fpsCount + fpsColumns - 1) / fpsColumns;
-        const float qualityHeight = 14 + kChipHeight + 8 + static_cast<float>(fpsRows) * kChipHeight
+        const float qualityHeight = 14 + kSwitchRow + kChipHeight + 8
+                                  + static_cast<float>(fpsRows) * kChipHeight
                                   + static_cast<float>(fpsRows - 1) * 6 + 14;
         const Rect group = Platter(x, y, width, qualityHeight, L"Quality");
         float row = group.top + 14;
+        SwitchRow(kHighFrameRate, x, row, width, L"Enable 120 fps",
+                  highFrameRateEnabled_, connected_, toggled);
+        if (toggled) {
+            Queue(Group::Stream, Format(R"({"cmd":"highFrameRate","enabled":%s})",
+                                        highFrameRateEnabled_ ? "true" : "false"));
+        }
+        row += kSwitchRow;
         const float third = (iw - 16) / 3;
         for (int i = 0; i < 3; ++i) {
             const float cx = ix + i * (third + 8);
@@ -1659,6 +1684,9 @@ void StudioUi::OnCapabilities(const JsonObject& caps) {
     cinematicAvailable_ = caps.Bool("cinematicAvailable");
     frontFramingAvailable_ = caps.Bool("frontFramingAvailable");
     hevcAvailable_ = caps.Bool("hevc");
+    highFrameRateEnabled_ = caps.Bool("highFrameRateEnabled", false);
+    minSimulatedAperture_ = caps.Number("minSimulatedAperture", 0);
+    maxSimulatedAperture_ = caps.Number("maxSimulatedAperture", 0);
     frameRates_.clear();
     const std::string advertisedRates = caps.String("frameRates");
     size_t rateStart = 0;
@@ -1668,7 +1696,7 @@ void StudioUi::OnCapabilities(const JsonObject& caps) {
             rateStart, comma == std::string::npos ? std::string::npos : comma - rateStart);
         try {
             const int rate = std::stoi(token);
-            if (rate > 0 && rate <= 240) frameRates_.push_back(rate);
+            if (rate > 0 && rate <= 240 && (highFrameRateEnabled_ || rate <= 60)) frameRates_.push_back(rate);
         } catch (...) {
             // Ignore malformed or unsupported entries from older/unrecognized phone builds.
         }
@@ -1677,7 +1705,8 @@ void StudioUi::OnCapabilities(const JsonObject& caps) {
     }
     if (frameRates_.empty()) {
         if (caps.Has("frameRates")) {
-            frameRates_.push_back(std::max(1, static_cast<int>(caps.Number("fps", 30))));
+            const int fallbackRate = std::max(1, static_cast<int>(caps.Number("fps", 30)));
+            frameRates_.push_back(!highFrameRateEnabled_ && fallbackRate > 60 ? 30 : fallbackRate);
         } else {
             frameRates_ = {30, 60}; // Compatibility with older phone builds.
         }
@@ -1711,6 +1740,11 @@ void StudioUi::OnState(const JsonObject& state) {
         exposureAuto_ = state.Bool("exposureAuto", true);
         iso_ = IsoT(state.Number("iso"));
         shutter_ = ShutterT(state.Number("shutterUs"));
+        if (maxSimulatedAperture_ > minSimulatedAperture_ && state.Has("simulatedAperture")) {
+            aperturePosition_ = std::clamp(
+                (state.Number("simulatedAperture") - minSimulatedAperture_)
+                    / (maxSimulatedAperture_ - minSimulatedAperture_), 0.0, 1.0);
+        }
     }
     if (!RecentlyTouched(Group::Bias) && maxBias_ > minBias_)
         bias_ = std::clamp((state.Number("bias") - minBias_) / (maxBias_ - minBias_), 0.0, 1.0);
@@ -1759,6 +1793,8 @@ void StudioUi::OnState(const JsonObject& state) {
         if (state.Has("orientation")) orientation_ = state.String("orientation");
         if (state.Has("captureMode")) captureMode_ = state.String("captureMode");
         if (state.Has("codec")) codec_ = state.String("codec");
+        if (state.Has("highFrameRateEnabled"))
+            highFrameRateEnabled_ = state.Bool("highFrameRateEnabled", highFrameRateEnabled_);
     }
     if (!RecentlyTouched(Group::Screen)) blackout_ = state.Bool("blackout");
     if (!RecentlyTouched(Group::Prompter)) {
