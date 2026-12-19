@@ -18,6 +18,10 @@ final class StreamEngine: ObservableObject {
     @Published private(set) var encoderCodec: VideoCodec = .h264
     @Published private(set) var encoderResolution = "—"
     @Published private(set) var encoderFPS = 0
+    @Published private(set) var captureFPS = 0.0
+    @Published private(set) var captureDroppedFrames = 0
+    @Published private(set) var encodedFPS = 0.0
+    @Published private(set) var encodeFailures = 0
     @Published private(set) var encoderBitrate = 0
     @Published private(set) var errorMessage: String?
     @Published private(set) var wifiAddress: String?
@@ -76,7 +80,6 @@ final class StreamEngine: ObservableObject {
         didSet {
             guard frontFramingLandscape != oldValue else { return }
             defaults.set(frontFramingLandscape, forKey: Keys.frontFramingLandscape)
-            camera.setFrontFraming(landscape: frontFramingLandscape)
             refreshState()
         }
     }
@@ -186,6 +189,12 @@ final class StreamEngine: ObservableObject {
         Self.connectPipeline(camera: camera, effects: effects, preview: preview, encoder: encoder, auxEncoder: auxEncoder,
                              server: server, preset: { [weak self] in self?.preset ?? StreamPreset(resolution: .fullHD, fps: 30) },
                              codec: { [weak self] in self?.videoCodec ?? .h264 })
+        encoder.onEncodedMetrics = { [weak self] measuredFPS, failures in
+            Task { @MainActor in
+                self?.encodedFPS = measuredFPS
+                self?.encodeFailures += failures
+            }
+        }
         encoder.onSessionCreated = { [weak self] ready, codec, width, height, fps, bitrate in
             Task { @MainActor in
                 guard let self else { return }
@@ -194,6 +203,12 @@ final class StreamEngine: ObservableObject {
                 self.encoderResolution = "\(width)×\(height)"
                 self.encoderFPS = fps
                 self.encoderBitrate = ready ? bitrate : 0
+            }
+        }
+        camera.onCaptureMetrics = { [weak self] measuredFPS, dropped in
+            Task { @MainActor in
+                self?.captureFPS = measuredFPS
+                self?.captureDroppedFrames += dropped
             }
         }
         Self.connectAudio(camera: camera, resampler: resampler, meter: audioMeter, server: server)
@@ -424,6 +439,10 @@ final class StreamEngine: ObservableObject {
             if let value = (command["value"] as? String).flatMap(CaptureMode.init(rawValue:)) {
                 captureMode = value
             }
+        case "frontFraming":
+            if let landscape = command["landscape"] as? Bool {
+                setFrontFraming(landscape: landscape)
+            }
         case "codec":
             if let value = (command["value"] as? String).flatMap(VideoCodec.init(rawValue:)) {
                 videoCodec = value
@@ -476,11 +495,33 @@ final class StreamEngine: ObservableObject {
     }
 
     func toggleFrontFraming() {
-        guard lens == .front, cameraState.frontFramingAvailable else { return }
-        // Cinematic uses the TrueDepth camera; native Center Stage framing uses the
-        // separate front ultra-wide sensor, so switch to Standard before applying it.
-        if captureMode == .cinematic { captureMode = .standard }
-        frontFramingLandscape.toggle()
+        setFrontFraming(landscape: !frontFramingLandscape)
+    }
+
+    /// Change framing only after AVFoundation confirms the new Center Stage crop.
+    /// The same entry point is used by the iPhone UI and the Windows host command.
+    func setFrontFraming(landscape: Bool) {
+        guard lens == .front, cameraState.frontFramingAvailable else {
+            showNotice("Front framing is unavailable for the selected camera format.")
+            return
+        }
+        if captureMode == .cinematic {
+            // The new Standard session applies the requested ratio before its first frame.
+            // Do not race the asynchronous initial crop with a second device-configuration lock.
+            frontFramingLandscape = landscape
+            captureMode = .standard
+            return
+        }
+        camera.setFrontFraming(landscape: landscape) { [weak self] success in
+            Task { @MainActor in
+                guard let self else { return }
+                if success {
+                    self.frontFramingLandscape = landscape
+                } else {
+                    self.showNotice("iOS could not apply the requested front-camera framing.")
+                }
+            }
+        }
     }
 
     private func applyCameraSettings() {
@@ -550,6 +591,10 @@ final class StreamEngine: ObservableObject {
             "captureMode": captureMode.rawValue,
             "resolution": preset.resolution.rawValue,
             "fps": preset.fps,
+            "captureFPS": captureFPS,
+            "captureDroppedFrames": captureDroppedFrames,
+            "encodedFPS": encodedFPS,
+            "encodeFailures": encodeFailures,
             "codec": videoCodec.rawValue,
             "orientation": orientation.rawValue,
             "frontFramingLandscape": frontFramingLandscape,
@@ -562,6 +607,7 @@ final class StreamEngine: ObservableObject {
             self?.camera.readCinematicAperture { aperture, apertureMin, apertureMax, cinematicEnabled in
                 state["simulatedAperture"] = aperture
                 state["cinematicActive"] = cinematicEnabled
+                state.merge(extras) { _, extra in extra }
                 if cinematicEnabled {
                     caps["minSimulatedAperture"] = apertureMin
                     caps["maxSimulatedAperture"] = apertureMax
