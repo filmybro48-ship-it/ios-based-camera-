@@ -1,0 +1,58 @@
+name: Build Windows and iOS
+
+on:
+  push:
+    branches: [main, import/qbt-camera-source]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S windows -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Upload Windows binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            build/Release/QBTCamera.exe
+            build/Release/QBTVirtualCamera.dll
+          if-no-files-found: error
+
+  ios-unsigned:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Xcode version
+        run: xcodebuild -version
+      - name: Archive unsigned iOS app
+        run: |
+          xcodebuild \
+            -project ios/QBTCamera.xcodeproj \
+            -scheme QBTCamera \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/QBTCamera.xcarchive" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/QBTCamera.xcarchive/Products/Applications/QBTCamera.app" "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/QBTCamera-unsigned.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned-ipa
+          path: QBTCamera-unsigned.ipa
+          if-no-files-found: error
