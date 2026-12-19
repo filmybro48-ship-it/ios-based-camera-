@@ -13,7 +13,9 @@ import VideoToolbox
 enum CameraControl {
     /// Zoom beyond this is too blurry to be useful for a webcam.
     static let zoomLimit: CGFloat = 15
-    // Hardware probing creates a VideoToolbox session. Do it once, not on every 250 ms state refresh.\n    private static let hardwareHEVCAvailable = supportsHardwareHEVCEncoding()\n
+    // Hardware probing creates a VideoToolbox session. Do it once, not on every 250 ms state refresh.
+    private static let hardwareHEVCAvailable = supportsHardwareHEVCEncoding()
+
     /// Called on the capture session queue with the device locked for configuration.
     static func apply(_ command: [String: Any], to device: AVCaptureDevice, cinematic: Bool = false) {
         guard let name = command["cmd"] as? String else { return }
