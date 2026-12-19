@@ -112,7 +112,7 @@ enum CameraControl {
             "maxZoom": finite(maxZoom(of: device)),
             "torch": device.hasTorch,
             "hevc": supportsHardwareHEVCEncoding(),
-            "codecs": VTIsHardwareEncodeSupported(kCMVideoCodecType_HEVC) ? "h264,hevc" : "h264",
+            "codecs": supportsHardwareHEVCEncoding() ? "h264,hevc" : "h264",
             "depthAvailable": lens.depthDevice != nil,
             "cinematicAvailable": cinematicSupported(by: lens.cinematicDevice, preset: preset),
             "captureModes": captureModes(for: lens, preset: preset).joined(separator: ","),
