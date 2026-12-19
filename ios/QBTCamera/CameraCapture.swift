@@ -203,80 +203,81 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// Apply the Center Stage front sensor's native aspect-ratio crop without rotating the phone.
     func setFrontFraming(landscape: Bool, completion: ((Bool) -> Void)? = nil) {
         sessionQueue.async { [self] in
-            guard #available(iOS 26.0, *), lens == .front,
+            guard session.isRunning, #available(iOS 26.0, *), lens == .front,
                   let device = input?.device,
                   device.position == .front,
                   device.deviceType == .builtInUltraWideCamera,
-                  device.activeFormat.supportedDynamicAspectRatios.contains(.ratio9x16),
-                  device.activeFormat.supportedDynamicAspectRatios.contains(.ratio16x9) else {
+                  supportsDynamicFrontFraming(device.activeFormat) else {
                 completion?(false)
                 return
             }
-            let ratio: AVCaptureDevice.AspectRatio = landscape ? .ratio16x9 : .ratio9x16
-            do {
-                try device.lockForConfiguration()
-            } catch {
-                onError?(error)
-                completion?(false)
-                return
-            }
-            // Hold the configuration lock until AVFoundation confirms the first buffer
-            // with the new crop; the state/UI only changes after this callback succeeds.
-            device.setDynamicAspectRatio(ratio) { [weak self] _, error in
-                device.unlockForConfiguration()
-                guard let self else { completion?(false); return }
-                self.sessionQueue.async {
-                    if let error {
-                        self.onError?(error)
-                        completion?(false)
-                        return
-                    }
-                    guard device.dynamicAspectRatio == ratio else {
-                        self.onError?(CaptureError.cameraUnavailable)
-                        completion?(false)
-                        return
-                    }
-                    self.frontFramingLandscape = landscape
-                    // Dynamic aspect ratio changes the crop, not the phone's physical
-                    // orientation. Preserve the live horizon angle when orientation is Auto.
-                    let angle = self.orientation.fixedAngle
-                        ?? self.rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
-                        ?? 0
-                    self.applyRotation(angle)
-                    completion?(true)
-                }
+            applyDynamicFrontFraming(device: device, landscape: landscape, completion: completion)
+        }
+    }
+
+    /// Apple ties setDynamicAspectRatio's completion timestamp to the first buffer
+    /// using the new crop. Start the session before requesting the initial crop;
+    /// waiting for that callback before startRunning can leave the camera/UI stuck.
+    private func applyInitialFrontFraming(lens: CameraLens) {
+        if !session.isRunning { session.startRunning() }
+        guard #available(iOS 26.0, *), lens == .front,
+              let device = input?.device,
+              device.deviceType == .builtInUltraWideCamera,
+              supportsDynamicFrontFraming(device.activeFormat) else {
+            if let device = input?.device { onConfigured?(device, lens) }
+            return
+        }
+
+        applyDynamicFrontFraming(device: device, landscape: frontFramingLandscape) { [weak self] _ in
+            guard let self else { return }
+            if let activeDevice = self.input?.device {
+                self.onConfigured?(activeDevice, lens)
             }
         }
     }
 
-    /// Apply the saved framing before starting the stream. AVFoundation confirms the crop
-    /// before the first frame is sent, avoiding a one-session stale orientation.
-    private func applyInitialFrontFraming(lens: CameraLens) {
-        guard #available(iOS 26.0, *), lens == .front,
-              let device = input?.device,
-              device.deviceType == .builtInUltraWideCamera,
-              device.activeFormat.supportedDynamicAspectRatios.contains(.ratio9x16),
-              device.activeFormat.supportedDynamicAspectRatios.contains(.ratio16x9) else {
-            if !session.isRunning { session.startRunning() }
-            if let device = input?.device { onConfigured?(device, lens) }
-            return
-        }
-        let ratio: AVCaptureDevice.AspectRatio = frontFramingLandscape ? .ratio16x9 : .ratio9x16
+    @available(iOS 26.0, *)
+    private func supportsDynamicFrontFraming(_ format: AVCaptureDevice.Format) -> Bool {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        return dimensions.width == dimensions.height
+            && format.supportedDynamicAspectRatios.contains(.ratio9x16)
+            && format.supportedDynamicAspectRatios.contains(.ratio16x9)
+    }
+
+    @available(iOS 26.0, *)
+    private func applyDynamicFrontFraming(device: AVCaptureDevice, landscape: Bool,
+                                          completion: ((Bool) -> Void)?) {
+        let ratio: AVCaptureDevice.AspectRatio = landscape ? .ratio16x9 : .ratio9x16
         do {
             try device.lockForConfiguration()
         } catch {
             onError?(error)
-            if !session.isRunning { session.startRunning() }
-            onConfigured?(device, lens)
+            completion?(false)
             return
         }
+
+        // Hold the exclusive configuration lock until AVFoundation confirms the first
+        // sample buffer at the new crop, as required by Apple's Center Stage API.
         device.setDynamicAspectRatio(ratio) { [weak self] _, error in
             device.unlockForConfiguration()
-            guard let self else { return }
+            guard let self else { completion?(false); return }
             self.sessionQueue.async {
-                if let error { self.onError?(error) }
-                if !self.session.isRunning { self.session.startRunning() }
-                if let device = self.input?.device { self.onConfigured?(device, lens) }
+                if let error {
+                    self.onError?(error)
+                    completion?(false)
+                    return
+                }
+                guard device.dynamicAspectRatio == ratio else {
+                    self.onError?(CaptureError.cameraUnavailable)
+                    completion?(false)
+                    return
+                }
+                self.frontFramingLandscape = landscape
+                let angle = self.orientation.fixedAngle
+                    ?? self.rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
+                    ?? 0
+                self.applyRotation(angle)
+                completion?(true)
             }
         }
     }
