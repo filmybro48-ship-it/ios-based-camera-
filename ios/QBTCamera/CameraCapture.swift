@@ -182,8 +182,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             }
             let format = activeInput.device.activeFormat
             body(Double(activeInput.simulatedAperture),
-                 Double(format.minSimulatedAperture),
-                 Double(format.maxSimulatedAperture),
+                 max(2, Double(format.minSimulatedAperture)),
+                 min(16, Double(format.maxSimulatedAperture)),
                  activeInput.isCinematicVideoCaptureEnabled)
         }
     }
