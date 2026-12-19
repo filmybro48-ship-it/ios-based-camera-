@@ -702,8 +702,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             if b.width > 1.0 || b.height > 1.0 || b.minX > 1.0 || b.minY > 1.0 {
                 norm = CGRect(x: b.minX / currentVideoSize.width,
                               y: 1.0 - (b.maxY / currentVideoSize.height),
-                              width: b.width / videoSize.width,
-                              height: b.height / videoSize.height)
+                              width: b.width / currentVideoSize.width,
+                              height: b.height / currentVideoSize.height)
             } else {
                 norm = CGRect(x: b.minX,
                               y: 1.0 - b.maxY,
