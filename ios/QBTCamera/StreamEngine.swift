@@ -361,7 +361,7 @@ final class StreamEngine: ObservableObject {
             if let playing = command["playing"] as? Bool { prompterPlaying = playing }
             if let speed = command["speed"] as? NSNumber { prompterSpeed = speed.doubleValue.clamped(1, 5) }
         default:
-            camera.withDevice { device in CameraControl.apply(command, to: device) }
+            camera.withDevice { device, cinematic in CameraControl.apply(command, to: device, cinematic: cinematic) }
         }
         refreshState()
     }
