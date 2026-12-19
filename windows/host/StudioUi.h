@@ -249,8 +249,8 @@ private:
     std::string depthSensor_; // "lidar", "truedepth" or empty
     bool depthActive_ = false;
     bool frontFramingAvailable_ = false, frontFramingLandscape_ = false;
-    double captureFPS_ = 0;
-    int captureDroppedFrames_ = 0;
+    double captureFPS_ = 0, encodedFPS_ = 0;
+    int captureDroppedFrames_ = 0, encodeFailures_ = 0;
     bool framing_ = false, mirror_ = false;
     std::string filter_ = "none";
     double effectsMillis_ = 0, visionMillis_ = 0;
