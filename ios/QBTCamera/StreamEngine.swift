@@ -214,16 +214,28 @@ final class StreamEngine: ObservableObject {
         // Restore the last used settings.
         let defaults = UserDefaults.standard
         let savedLens = defaults.string(forKey: Keys.lens).flatMap(CameraLens.init(rawValue:))
-        lens = savedLens.flatMap { CameraLens.available.contains($0) ? $0 : nil } ?? .wide
+        let initialLens = savedLens.flatMap { CameraLens.available.contains($0) ? $0 : nil } ?? .wide
+        let initialResolution = defaults.string(forKey: Keys.resolution)
+            .flatMap(StreamResolution.init(rawValue:)) ?? .fullHD
+        let savedCaptureMode = defaults.string(forKey: Keys.captureMode).flatMap(CaptureMode.init(rawValue:))
+        let initialCaptureMode = savedCaptureMode ?? (defaults.bool(forKey: Keys.cinematic) ? .cinematic : .standard)
         let savedFPS = defaults.integer(forKey: Keys.fps)
-        preset = StreamPreset(
-            resolution: defaults.string(forKey: Keys.resolution).flatMap(StreamResolution.init(rawValue:)) ?? .fullHD,
-            fps: StreamPreset.frameRates.contains(savedFPS) ? savedFPS : 30)
+        let requestedFPS = StreamPreset.frameRates.contains(savedFPS) ? savedFPS : 30
+        let initialRates = initialLens.supportedFrameRates(
+            for: initialResolution,
+            depthMode: initialCaptureMode == .depth,
+            cinematicMode: initialCaptureMode == .cinematic)
+        let initialFPS = initialRates.contains(requestedFPS)
+            ? requestedFPS
+            : (initialRates.last(where: { $0 <= requestedFPS }) ?? initialRates.first
+               ?? (initialCaptureMode == .cinematic ? min(requestedFPS, CameraLens.cinematicMaximumFPS) : requestedFPS))
+
+        lens = initialLens
+        preset = StreamPreset(resolution: initialResolution, fps: initialFPS)
         orientation = defaults.string(forKey: Keys.orientation).flatMap(VideoOrientation.init(rawValue:)) ?? .auto
         frontFramingLandscape = defaults.bool(forKey: Keys.frontFramingLandscape)
         videoCodec = defaults.string(forKey: Keys.codec).flatMap(VideoCodec.init(rawValue:)) ?? .h264
-        let savedCaptureMode = defaults.string(forKey: Keys.captureMode).flatMap(CaptureMode.init(rawValue:))
-        captureMode = savedCaptureMode ?? (defaults.bool(forKey: Keys.cinematic) ? .cinematic : .standard)
+        captureMode = initialCaptureMode
         audioEnabled = defaults.object(forKey: Keys.audio) as? Bool ?? true
         prompterText = defaults.string(forKey: Keys.prompterText)
             ?? "Hi! This is the QBT Camera teleprompter. The text scrolls right next to the lens — read it while looking straight into the camera. Tap the pencil to edit it."
