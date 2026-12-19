@@ -150,7 +150,9 @@ struct ContentView: View {
                                     .padding(.vertical, 1)
                                     .background(Palette.accent, in: Capsule())
                             }
-                            Text(engine.effectSettings.isActive ? "Effects on" : "Rec.709 · no watermark")
+                            Text(engine.captureFPS > 0
+                                 ? "Capture \(Int(engine.captureFPS.rounded())) · Encode \(Int(engine.encodedFPS.rounded())) fps"
+                                 : (engine.effectSettings.isActive ? "Effects on" : "Rec.709 · no watermark"))
                                 .font(.system(size: 9))
                                 .foregroundStyle(Palette.secondaryText)
                         }
