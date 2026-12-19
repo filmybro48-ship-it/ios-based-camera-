@@ -36,6 +36,16 @@ enum CameraLens: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Native Cinematic capture is only available through the dual-wide rear camera
+    /// and TrueDepth front camera. Do not silently substitute an unrelated lens.
+    var cinematicDevice: AVCaptureDevice? {
+        switch self {
+        case .wide: AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
+        case .front: AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front)
+        default: nil
+        }
+    }
+
     /// The same camera with a depth sensor next to it: LiDAR behind the main camera,
     /// TrueDepth at the front. Other lenses have no depth.
     var depthDevice: AVCaptureDevice? {
