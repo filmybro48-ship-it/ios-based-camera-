@@ -250,6 +250,8 @@ final class StreamEngine: ObservableObject {
             server.send(frame: data, keyframe: keyframe, ptsMicros: ptsMicros)
         }
         server.onKeyframeNeeded = {
+            // A new PC client or stream resync must receive the current buffer dimensions again.
+            formatLock.withLock { lastFormat = "" }
             encoder.requestKeyframe()
             auxEncoder.requestKeyframe()
         }
