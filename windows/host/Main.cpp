@@ -132,6 +132,20 @@ void StreamLoop() {
     std::atomic<uint64_t> renderedFrames{0};
     std::atomic<uint64_t> renderDrops{0};
     std::atomic<LONG> renderedWidth{0}, renderedHeight{0};
+    H264Decoder decoder;
+    H264Decoder auxDecoder; // the phone's matte stream for PC-side background effects
+    bool activeHevc = false;
+    UINT activeWidth = 1920, activeHeight = 1080, activeFps = 30;
+    if (FAILED(decoder.Initialize(app.pipeline.Device(), false, activeWidth, activeHeight, activeFps))
+        || FAILED(auxDecoder.Initialize(app.pipeline.Device(), false, activeWidth, activeHeight, activeFps))) {
+        HostStatus status;
+        status.phase = HostStatus::Phase::Error;
+        status.error = L"Hardware H.264 decoder unavailable";
+        SetStatus(status);
+        CoUninitialize();
+        return;
+    }
+
     std::thread renderThread([&] {
         while (!app.stop) {
             std::optional<RenderPacket> packet;
@@ -188,20 +202,6 @@ void StreamLoop() {
             renderedFrames.fetch_add(1);
         }
     });
-    H264Decoder decoder;
-    H264Decoder auxDecoder; // the phone's matte stream for PC-side background effects
-    bool activeHevc = false;
-    UINT activeWidth = 1920, activeHeight = 1080, activeFps = 30;
-    if (FAILED(decoder.Initialize(app.pipeline.Device(), false, activeWidth, activeHeight, activeFps))
-        || FAILED(auxDecoder.Initialize(app.pipeline.Device(), false, activeWidth, activeHeight, activeFps))) {
-        HostStatus status;
-        status.phase = HostStatus::Phase::Error;
-        status.error = L"Hardware H.264 decoder unavailable";
-        SetStatus(status);
-        CoUninitialize();
-        return;
-    }
-
     qbt::PacketHeader header{};
     std::vector<uint8_t> payload;
     ULONGLONG usbRetryAfter = 0;
