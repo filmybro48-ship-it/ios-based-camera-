@@ -129,7 +129,7 @@ struct ContentView: View {
                             Text("\(engine.preset.resolution.title) · \(engine.preset.fps)")
                                 .font(.system(size: 12, weight: .bold))
                                 .contentTransition(.numericText())
-                            Text("H.264")
+                            Text(engine.videoCodec.title)
                                 .font(.system(size: 8, weight: .heavy))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
