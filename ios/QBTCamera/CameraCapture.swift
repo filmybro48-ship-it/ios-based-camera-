@@ -4,11 +4,13 @@ enum CaptureError: LocalizedError {
     case cameraUnavailable
     case cannotAddInput
     case cannotAddOutput
+    case cinematicUnavailable
 
     var errorDescription: String? {
         switch self {
         case .cameraUnavailable: "Camera unavailable."
         case .cannotAddInput, .cannotAddOutput: "Couldn't set up the camera."
+        case .cinematicUnavailable: "Native Cinematic capture isn't supported by this camera or format."
         }
     }
 }
@@ -74,11 +76,11 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     /// Applies camera/quality/orientation and starts the session; safe to call again to reconfigure.
     /// `depth`: use the LiDAR / TrueDepth version of the lens when the format allows it.
-    func start(lens: CameraLens, preset: StreamPreset, orientation: VideoOrientation, depth: Bool = false) {
+    func start(lens: CameraLens, preset: StreamPreset, orientation: VideoOrientation, depth: Bool = false, cinematic: Bool = false) {
         sessionQueue.async { [self] in
             self.orientation = orientation
             do {
-                try configure(lens: lens, preset: preset, depth: depth)
+                try configure(lens: lens, preset: preset, depth: depth && !cinematic, cinematic: cinematic)
             } catch {
                 onError?(error)
                 return
@@ -211,17 +213,17 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
-    private func configure(lens: CameraLens, preset: StreamPreset, depth: Bool) throws {
+    private func configure(lens: CameraLens, preset: StreamPreset, depth: Bool, cinematic: Bool) throws {
         // Depth devices only have depth in some formats (often not 4K): fall back to the plain lens.
-        if depth, let depthDevice = lens.depthDevice, depthDevice.formats.contains(where: { Self.matches($0, preset, depth: true) }) {
-            try configure(lens: lens, device: depthDevice, preset: preset, depth: true)
+        if !cinematic, depth, let depthDevice = lens.depthDevice, depthDevice.formats.contains(where: { Self.matches($0, preset, depth: true) }) {
+            try configure(lens: lens, device: depthDevice, preset: preset, depth: true, cinematic: false)
         } else {
             guard let device = lens.device else { throw CaptureError.cameraUnavailable }
-            try configure(lens: lens, device: device, preset: preset, depth: false)
+            try configure(lens: lens, device: device, preset: preset, depth: false, cinematic: cinematic)
         }
     }
 
-    private func configure(lens: CameraLens, device: AVCaptureDevice, preset: StreamPreset, depth: Bool) throws {
+    private func configure(lens: CameraLens, device: AVCaptureDevice, preset: StreamPreset, depth: Bool, cinematic: Bool) throws {
         self.lens = lens
         session.beginConfiguration()
         defer { session.commitConfiguration() }
@@ -255,7 +257,14 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             session.removeOutput(depthOutput)
             depthQueue.async { [weak self] in self?.onDepth?(nil) }
         }
-        try applyFormat(preset, to: device, depth: depth)
+        try applyFormat(preset, to: device, depth: depth, cinematic: cinematic)
+        if cinematic {
+            guard #available(iOS 26.0, *), let input, input.isCinematicVideoCaptureSupported else {
+                throw CaptureError.cinematicUnavailable
+            }
+            input.isCinematicVideoCaptureEnabled = true
+            input.simulatedAperture = device.activeFormat.defaultSimulatedAperture
+        }
         presetFPS = preset.fps
         pressureObservation = device.observe(\.systemPressureState, options: [.new]) { [weak self] device, _ in
             self?.sessionQueue.async { self?.applyPressure(device) }
@@ -296,8 +305,14 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         return sizeOK && pixelFormatOK && (!depth || !format.supportedDepthDataFormats.isEmpty)
     }
 
-    private func applyFormat(_ preset: StreamPreset, to device: AVCaptureDevice, depth: Bool) throws {
-        let candidates = device.formats.filter { Self.matches($0, preset, depth: depth) }
+    private func applyFormat(_ preset: StreamPreset, to device: AVCaptureDevice, depth: Bool, cinematic: Bool) throws {
+        let candidates = device.formats.filter { format in
+            Self.matches(format, preset, depth: depth) && (!cinematic || {
+                if #available(iOS 26.0, *) { return format.isCinematicVideoCaptureSupported }
+                return false
+            }())
+        }
+        if cinematic && candidates.isEmpty { throw CaptureError.cinematicUnavailable }
         // Prefer the exact 16:9 size; a 4:3 depth format only when that's all there is.
         let (_, height) = preset.dimensions
         let ordered = candidates.sorted {
