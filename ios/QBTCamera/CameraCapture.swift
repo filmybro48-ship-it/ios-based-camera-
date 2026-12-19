@@ -226,18 +226,12 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         } else {
             let selectedDevice: AVCaptureDevice?
             if cinematic {
-                if #available(iOS 26.0, *) {
-                    switch lens {
-                    case .wide:
-                        selectedDevice = AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back) ?? lens.device
-                    case .front:
-                        selectedDevice = AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) ?? lens.device
-                    default:
-                        selectedDevice = lens.device
-                    }
-                } else {
-                    selectedDevice = lens.device
+                guard #available(iOS 26.0, *),
+                      let cinematicDevice = lens.cinematicDevice,
+                      Self.supportsCinematic(cinematicDevice, preset: preset) else {
+                    throw CaptureError.cinematicUnavailable
                 }
+                selectedDevice = cinematicDevice
             } else {
                 selectedDevice = lens.device
             }
@@ -326,6 +320,20 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let sizeOK = dimensions.width == width
             && (dimensions.height == height || (depth && dimensions.height == width * 3 / 4))
         return sizeOK && pixelFormatOK && (!depth || !format.supportedDepthDataFormats.isEmpty)
+    }
+
+    private static func supportsCinematic(_ device: AVCaptureDevice, preset: StreamPreset) -> Bool {
+        guard #available(iOS 26.0, *) else { return false }
+        let (width, height) = preset.dimensions
+        return device.formats.contains { format in
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return dimensions.width == width && dimensions.height == height
+                && CMFormatDescriptionGetMediaSubType(format.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                && format.isCinematicVideoCaptureSupported
+                && format.videoSupportedFrameRateRanges.contains {
+                    $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
+                }
+        }
     }
 
     private func applyFormat(_ preset: StreamPreset, to device: AVCaptureDevice, depth: Bool, cinematic: Bool) throws {
