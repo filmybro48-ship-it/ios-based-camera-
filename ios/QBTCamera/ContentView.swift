@@ -282,7 +282,11 @@ struct ContentView: View {
 
     /// Rotate button: auto → landscape → portrait → landscape upside down → auto.
     private var nextOrientation: VideoOrientation {
-        let order: [VideoOrientation] = [.auto, .landscape, .portrait, .landscapeFlipped]
+        // The Center Stage sensor's native auto orientation is already portrait/landscape
+        // cropped by dynamicAspectRatio. Skip the redundant 0° step so the first tap rotates.
+        let order: [VideoOrientation] = engine.lens == .front && engine.cameraState.frontFramingAvailable
+            ? [.auto, .portrait, .landscapeFlipped]
+            : [.auto, .landscape, .portrait, .landscapeFlipped]
         let index = order.firstIndex(of: engine.orientation) ?? 0
         return order[(index + 1) % order.count]
     }
