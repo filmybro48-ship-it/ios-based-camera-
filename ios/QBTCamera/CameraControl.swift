@@ -68,7 +68,7 @@ enum CameraControl {
         }
     }
 
-    static func capabilities(of device: AVCaptureDevice, lens: CameraLens) -> [String: Any] {
+    static func capabilities(of device: AVCaptureDevice, lens: CameraLens, preset: StreamPreset) -> [String: Any] {
         let format = device.activeFormat
         return [
             "evt": "caps",
@@ -89,23 +89,31 @@ enum CameraControl {
             "hevc": true,
             "codecs": "h264,hevc",
             "depthAvailable": lens.depthDevice != nil,
-            "cinematicAvailable": cinematicSupported(by: device),
-            "captureModes": captureModes(for: device, lens: lens).joined(separator: ","),
+            "cinematicAvailable": cinematicSupported(by: lens.cinematicDevice, preset: preset),
+            "captureModes": captureModes(for: lens, preset: preset).joined(separator: ","),
         ]
     }
 
-    private static func captureModes(for device: AVCaptureDevice, lens: CameraLens) -> [String] {
+    private static func captureModes(for lens: CameraLens, preset: StreamPreset) -> [String] {
         var modes = ["standard"]
         if lens.depthDevice != nil { modes.append("depth") }
-        if cinematicSupported(by: device) { modes.append("cinematic") }
+        if cinematicSupported(by: lens.cinematicDevice, preset: preset) { modes.append("cinematic") }
         return modes
     }
 
-    private static func cinematicSupported(by device: AVCaptureDevice) -> Bool {
-        if #available(iOS 26.0, *) {
-            return device.formats.contains { $0.isCinematicVideoCaptureSupported }
+    private static func cinematicSupported(by device: AVCaptureDevice?, preset: StreamPreset) -> Bool {
+        guard #available(iOS 26.0, *), let device else { return false }
+        let (width, height) = preset.dimensions
+        return device.formats.contains { format in
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let pixelFormat = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+            return dimensions.width == width && dimensions.height == height
+                && pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                && format.isCinematicVideoCaptureSupported
+                && format.videoSupportedFrameRateRanges.contains {
+                    $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
+                }
         }
-        return false
     }
 
     static func state(of device: AVCaptureDevice, lens: CameraLens) -> [String: Any] {
