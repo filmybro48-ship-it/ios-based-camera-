@@ -83,6 +83,16 @@ struct ExposurePanel: View {
                     .disabled(!state.manualExposure)
             }
 
+            if state.cinematicActive,
+               state.maxSimulatedAperture > state.minSimulatedAperture {
+                ValueSlider(title: "Cinematic Aperture", systemImage: "camera.aperture", tint: .purple,
+                            value: state.simulatedAperture,
+                            range: state.minSimulatedAperture...state.maxSimulatedAperture,
+                            format: { String(format: "ƒ/%.1f", $0) }) {
+                    engine.perform(["cmd": "aperture", "value": $0])
+                }
+            }
+
             Group {
             if state.exposureAuto {
                 ValueSlider(title: "Brightness", systemImage: "plusminus.circle.fill", value: state.bias,
@@ -319,11 +329,17 @@ struct StreamPanel: View {
                 infoRow("Wi-Fi address", engine.wifiAddress.map { "\($0) : \(QBTProtocol.videoPort)" } ?? "no Wi-Fi")
                 if engine.clientName != nil {
                     infoRow("Stream", String(format: "%d fps · %.1f Mbps", engine.fps, engine.megabitsPerSecond))
+                    infoRow("Encoder", "\(engine.encoderCodec.title) · \(engine.encoderStatus)",
+                            color: engine.encoderStatus == "Active" ? Palette.live : Palette.warning)
+                    if engine.encoderStatus == "Active" {
+                        infoRow("Encoded format", "\(engine.encoderResolution) @ \(engine.encoderFPS) fps")
+                    }
+                    infoRow("Target bitrate", String(format: "%.1f Mbps", Double(engine.targetBitrate) / 1_000_000))
+                    if engine.targetBitrate < engine.preset.bitrate(for: engine.videoCodec) {
+                        infoRow("Adaptive quality", "\(engine.targetBitrate / 1_000_000) of \(engine.preset.bitrate(for: engine.videoCodec) / 1_000_000) Mbps")
+                    }
                     if let roundTrip = engine.roundTripMillis {
                         infoRow("Network latency", String(format: "%.0f ms", roundTrip))
-                    }
-                    if engine.targetBitrate < engine.preset.bitrate {
-                        infoRow("Adaptive quality", "\(engine.targetBitrate / 1_000_000) of \(engine.preset.bitrate / 1_000_000) Mbps")
                     }
                 }
                 infoRow("Heat", engine.thermal.title, color: engine.thermal.color)

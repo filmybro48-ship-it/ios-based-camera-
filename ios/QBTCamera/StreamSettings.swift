@@ -41,8 +41,14 @@ struct StreamPreset: Equatable {
         case (.fullHD, false): 10_000_000
         case (.fullHD, true): 16_000_000
         case (.uhd4K, false): 35_000_000
-        case (.uhd4K, true): 50_000_000
+        case (.uhd4K, true): 40_000_000
         }
+    }
+
+    /// HEVC achieves comparable visual quality at a lower target rate than H.264.
+    /// Keep this as a real encoder target, not just a label in the UI.
+    func bitrate(for codec: VideoCodec) -> Int {
+        codec == .hevc ? bitrate * 65 / 100 : bitrate
     }
 }
 

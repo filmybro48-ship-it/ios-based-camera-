@@ -140,7 +140,7 @@ final class VideoEffects {
     /// Part of it spent waiting for the person mask.
     var lastVisionMillis: Double { lock.withLock { visionMillis } }
 
-    /// Called on the capture queue for every frame; `deliver` gets the result (the input itself when
+    /// Called on the dedicated bounded processing queue; `deliver` gets the result (the input itself when
     /// no effect is on) on the delivery queue, always in capture order.
     ///
     /// Critically, all Vision and Metal GPU reads of `pixelBuffer` complete before `process` returns on

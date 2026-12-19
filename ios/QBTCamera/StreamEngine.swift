@@ -14,6 +14,15 @@ final class StreamEngine: ObservableObject {
     @Published private(set) var roundTripMillis: Double?
     /// Bitrate the encoder targets right now (lowered automatically when the link can't keep up).
     @Published private(set) var targetBitrate = 0
+    @Published private(set) var encoderStatus = "Waiting for stream"
+    @Published private(set) var encoderCodec: VideoCodec = .h264
+    @Published private(set) var encoderResolution = "—"
+    @Published private(set) var encoderFPS = 0
+    @Published private(set) var captureFPS = 0.0
+    @Published private(set) var captureDroppedFrames = 0
+    @Published private(set) var encodedFPS = 0.0
+    @Published private(set) var encodeFailures = 0
+    @Published private(set) var encoderBitrate = 0
     @Published private(set) var errorMessage: String?
     @Published private(set) var wifiAddress: String?
     @Published private(set) var effectSettings = EffectSettings()
@@ -35,6 +44,20 @@ final class StreamEngine: ObservableObject {
     @Published var preset: StreamPreset {
         didSet {
             guard preset != oldValue else { return }
+            // Standard capture supports 60 fps, but Apple's Cinematic mode is a
+            // separate 30 fps capture path. Never configure a Cinematic session at 60.
+            if captureMode == .cinematic && preset.fps > CameraLens.cinematicMaximumFPS {
+                var compatible = preset
+                compatible.fps = CameraLens.cinematicMaximumFPS
+                // Assigning to the observed property from inside didSet does not
+                // re-enter its observer, so persist and reconfigure explicitly.
+                self.preset = compatible
+                defaults.set(compatible.resolution.rawValue, forKey: Keys.resolution)
+                defaults.set(compatible.fps, forKey: Keys.fps)
+                applyCameraSettings()
+                showNotice("Cinematic capture is limited to 30 fps. Switched to 30 fps.")
+                return
+            }
             defaults.set(preset.resolution.rawValue, forKey: Keys.resolution)
             defaults.set(preset.fps, forKey: Keys.fps)
             applyCameraSettings()
@@ -45,7 +68,16 @@ final class StreamEngine: ObservableObject {
         didSet {
             guard captureMode != oldValue else { return }
             defaults.set(captureMode.rawValue, forKey: Keys.captureMode)
-            applyCameraSettings()
+            if captureMode == .cinematic && preset.fps > CameraLens.cinematicMaximumFPS {
+                var compatible = preset
+                compatible.fps = CameraLens.cinematicMaximumFPS
+                // preset.didSet performs the single camera reconfiguration using
+                // the already-selected Cinematic mode.
+                preset = compatible
+                showNotice("Cinematic capture is limited to 30 fps. Switched to 30 fps.")
+            } else {
+                applyCameraSettings()
+            }
             refreshState()
         }
     }
@@ -53,6 +85,9 @@ final class StreamEngine: ObservableObject {
         didSet {
             guard videoCodec != oldValue else { return }
             defaults.set(videoCodec.rawValue, forKey: Keys.codec)
+            encoder.suspendOutputForReconfiguration()
+            auxEncoder.suspendOutputForReconfiguration()
+            sendCodecState()
             applyCameraSettings()
             refreshState()
         }
@@ -61,6 +96,14 @@ final class StreamEngine: ObservableObject {
         didSet {
             defaults.set(orientation.rawValue, forKey: Keys.orientation)
             camera.setOrientation(orientation)
+        }
+    }
+    /// Native front sensor crop: changes the output aspect ratio without rotating the handset.
+    @Published var frontFramingLandscape: Bool {
+        didSet {
+            guard frontFramingLandscape != oldValue else { return }
+            defaults.set(frontFramingLandscape, forKey: Keys.frontFramingLandscape)
+            refreshState()
         }
     }
     /// Send the iPhone microphone to the PC.
@@ -101,6 +144,7 @@ final class StreamEngine: ObservableObject {
         static let resolution = "resolution"
         static let fps = "fps"
         static let orientation = "orientation"
+        static let frontFramingLandscape = "frontFramingLandscape"
         static let codec = "videoCodec"
         static let cinematic = "cinematicEnabled" // legacy preference key
         static let captureMode = "captureMode"
@@ -126,6 +170,8 @@ final class StreamEngine: ObservableObject {
     private var started = false
     private var secondsWithoutDrops = 0
     private var noticeTask: Task<Void, Never>?
+    /// Heavy device capabilities are cached on reconfiguration, not recomputed on each live-state tick.
+    private var cachedCameraCapabilities: [String: Any] = [:]
 
     /// Where the portrait effect gets its depth from, for the Background panel.
     var depthLabel: String {
@@ -151,9 +197,10 @@ final class StreamEngine: ObservableObject {
             resolution: defaults.string(forKey: Keys.resolution).flatMap(StreamResolution.init(rawValue:)) ?? .fullHD,
             fps: StreamPreset.frameRates.contains(savedFPS) ? savedFPS : 30)
         orientation = defaults.string(forKey: Keys.orientation).flatMap(VideoOrientation.init(rawValue:)) ?? .auto
+        frontFramingLandscape = defaults.bool(forKey: Keys.frontFramingLandscape)
         videoCodec = defaults.string(forKey: Keys.codec).flatMap(VideoCodec.init(rawValue:)) ?? .h264
         let savedCaptureMode = defaults.string(forKey: Keys.captureMode).flatMap(CaptureMode.init(rawValue:))
-        captureMode = savedCaptureMode ?? (defaults.bool(forKey: Keys.cinematic) ? .cinematic : .depth)
+        captureMode = savedCaptureMode ?? (defaults.bool(forKey: Keys.cinematic) ? .cinematic : .standard)
         audioEnabled = defaults.object(forKey: Keys.audio) as? Bool ?? true
         prompterText = defaults.string(forKey: Keys.prompterText)
             ?? "Hi! This is the QBT Camera teleprompter. The text scrolls right next to the lens — read it while looking straight into the camera. Tap the pencil to edit it."
@@ -165,7 +212,33 @@ final class StreamEngine: ObservableObject {
         }
 
         Self.connectPipeline(camera: camera, effects: effects, preview: preview, encoder: encoder, auxEncoder: auxEncoder,
-                             server: server)
+                             server: server, preset: { [weak self] in self?.preset ?? StreamPreset(resolution: .fullHD, fps: 30) },
+                             codec: { [weak self] in self?.videoCodec ?? .h264 },
+                             onCapabilities: { [weak self] capabilities in
+                                 Task { @MainActor in self?.cachedCameraCapabilities = capabilities }
+                             })
+        encoder.onEncodedMetrics = { [weak self] measuredFPS, failures in
+            Task { @MainActor in
+                self?.encodedFPS = measuredFPS
+                self?.encodeFailures += failures
+            }
+        }
+        encoder.onSessionCreated = { [weak self] ready, codec, width, height, fps, bitrate in
+            Task { @MainActor in
+                guard let self else { return }
+                self.encoderStatus = ready ? "Active" : "Unavailable"
+                self.encoderCodec = codec
+                self.encoderResolution = "\(width)×\(height)"
+                self.encoderFPS = fps
+                self.encoderBitrate = ready ? bitrate : 0
+            }
+        }
+        camera.onCaptureMetrics = { [weak self] measuredFPS, dropped in
+            Task { @MainActor in
+                self?.captureFPS = measuredFPS
+                self?.captureDroppedFrames += dropped
+            }
+        }
         Self.connectAudio(camera: camera, resampler: resampler, meter: audioMeter, server: server)
         server.onClientChanged = { [weak self] name in
             Task { @MainActor in
@@ -177,23 +250,63 @@ final class StreamEngine: ObservableObject {
             Task { @MainActor in self?.handleCommand(data) }
         }
         camera.onError = { [weak self] error in
-            Task { @MainActor in self?.errorMessage = error.localizedDescription }
+            Task { @MainActor in
+                guard let self else { return }
+                self.errorMessage = error.localizedDescription
+                if self.captureMode == .cinematic {
+                    if self.preset.fps > 30 {
+                        // Apple's Cinematic-specific format range is narrower than normal video.
+                        // Retry at 30 fps before giving up on the selected Cinematic camera.
+                        var compatiblePreset = self.preset
+                        compatiblePreset.fps = 30
+                        self.preset = compatiblePreset
+                        self.showNotice("\(error.localizedDescription). Retrying Cinematic at 30 fps.")
+                    } else {
+                        self.captureMode = .standard
+                        self.showNotice("\(error.localizedDescription). Standard mode restored.")
+                    }
+                }
+            }
         }
     }
 
     /// Nonisolated so these per-frame closures are not tied to the main actor.
     private nonisolated static func connectPipeline(camera: CameraCapture, effects: VideoEffects, preview: PreviewSink,
-                                                   encoder: VideoEncoder, auxEncoder: VideoEncoder, server: StreamServer) {
+                                                   encoder: VideoEncoder, auxEncoder: VideoEncoder, server: StreamServer,
+                                                   preset: @escaping () -> StreamPreset, codec: @escaping () -> VideoCodec,
+                                                   onCapabilities: @escaping ([String: Any]) -> Void) {
         effects.onAuxFrame = { buffer, pts in
             if server.hasClient { auxEncoder.encode(buffer, pts: pts) }
         }
         auxEncoder.onEncodedFrame = { data, keyframe, ptsMicros in
             server.sendAux(frame: data, keyframe: keyframe, ptsMicros: ptsMicros)
         }
+        let formatLock = NSLock()
+        var lastFormat = ""
         camera.onFrame = { pixelBuffer, pts in
             let streaming = server.hasClient
             let previewing = preview.isEnabled
             guard streaming || previewing else { return } // screen off and nobody watching: do nothing
+            if streaming {
+                // Report the actual delivered buffer dimensions, after sensor crop/rotation.
+                // Queue this before encoding so Windows configures its MFT before the first packet.
+                let width = CVPixelBufferGetWidth(pixelBuffer)
+                let height = CVPixelBufferGetHeight(pixelBuffer)
+                let currentPreset = preset()
+                let currentCodec = codec()
+                let key = "\(width)x\(height)@\(currentPreset.fps):\(currentCodec.rawValue)"
+                let changed = formatLock.withLock {
+                    guard lastFormat != key else { return false }
+                    lastFormat = key
+                    return true
+                }
+                if changed, let json = CameraControl.encode([
+                    "evt": "format", "width": width, "height": height,
+                    "fps": currentPreset.fps, "codec": currentCodec.rawValue
+                ]) {
+                    server.sendMessage(json)
+                }
+            }
             // Every frame reaches the preview and the encoder through the effects' delivery queue,
             // in order (the preview must only be touched from one queue).
             effects.process(pixelBuffer, pts: pts) { output, pts in
@@ -205,6 +318,8 @@ final class StreamEngine: ObservableObject {
             server.send(frame: data, keyframe: keyframe, ptsMicros: ptsMicros)
         }
         server.onKeyframeNeeded = {
+            // A new PC client or stream resync must receive the current buffer dimensions again.
+            formatLock.withLock { lastFormat = "" }
             encoder.requestKeyframe()
             auxEncoder.requestKeyframe()
         }
@@ -212,9 +327,11 @@ final class StreamEngine: ObservableObject {
         camera.onDepth = { depth in effects.updateDepth(depth) }
         camera.onFaces = { faces in effects.updateFaces(faces) }
         camera.onConfigured = { device, lens in
-            if let json = CameraControl.encode(capabilities(of: device, lens: lens)) {
-                server.sendMessage(json)
-            }
+            let caps = capabilities(of: device, lens: lens, preset: preset())
+            onCapabilities(caps)
+            var message = caps
+            message["codec"] = codec().rawValue
+            if let json = CameraControl.encode(message) { server.sendMessage(json) }
         }
     }
 
@@ -229,8 +346,8 @@ final class StreamEngine: ObservableObject {
         }
     }
 
-    private nonisolated static func capabilities(of device: AVCaptureDevice, lens: CameraLens) -> [String: Any] {
-        var caps = CameraControl.capabilities(of: device, lens: lens)
+    private nonisolated static func capabilities(of device: AVCaptureDevice, lens: CameraLens, preset: StreamPreset) -> [String: Any] {
+        var caps = CameraControl.capabilities(of: device, lens: lens, preset: preset)
         caps["filters"] = ColorFilter.allCases.map(\.rawValue).joined(separator: ",")
         caps["microphone"] = AVCaptureDevice.default(for: .audio) != nil
         caps["teleTitle"] = CameraLens.telephoto.title
@@ -353,9 +470,20 @@ final class StreamEngine: ObservableObject {
             if let value = (command["value"] as? String).flatMap(CaptureMode.init(rawValue:)) {
                 captureMode = value
             }
+        case "frontFraming":
+            if let landscape = command["landscape"] as? Bool {
+                setFrontFraming(landscape: landscape)
+            }
         case "codec":
             if let value = (command["value"] as? String).flatMap(VideoCodec.init(rawValue:)) {
                 videoCodec = value
+            }
+        case "keyframe":
+            encoder.requestKeyframe()
+            auxEncoder.requestKeyframe()
+        case "aperture":
+            if let value = command["value"] as? NSNumber {
+                camera.setSimulatedAperture(value.doubleValue)
             }
         case "preset":
             var updated = preset
@@ -392,16 +520,54 @@ final class StreamEngine: ObservableObject {
         effects.resampleKeyColor()
     }
 
+    private func sendCodecState() {
+        guard let data = CameraControl.encode(["evt": "state", "codec": videoCodec.rawValue]) else { return }
+        server.sendMessage(data)
+    }
+
+    func toggleFrontFraming() {
+        setFrontFraming(landscape: !frontFramingLandscape)
+    }
+
+    /// Change framing only after AVFoundation confirms the new Center Stage crop.
+    /// The same entry point is used by the iPhone UI and the Windows host command.
+    func setFrontFraming(landscape: Bool) {
+        guard lens == .front, cameraState.frontFramingAvailable else {
+            showNotice("Front framing is unavailable for the selected camera format.")
+            return
+        }
+        if captureMode == .cinematic {
+            // The new Standard session applies the requested ratio before its first frame.
+            // Do not race the asynchronous initial crop with a second device-configuration lock.
+            frontFramingLandscape = landscape
+            captureMode = .standard
+            return
+        }
+        camera.setFrontFraming(landscape: landscape) { [weak self] success in
+            Task { @MainActor in
+                guard let self else { return }
+                if success {
+                    self.frontFramingLandscape = landscape
+                } else {
+                    self.showNotice("iOS could not apply the requested front-camera framing.")
+                }
+            }
+        }
+    }
+
     private func applyCameraSettings() {
         guard started else { return }
         errorMessage = nil
-        targetBitrate = preset.bitrate
+        let selectedBitrate = preset.bitrate(for: videoCodec)
+        targetBitrate = selectedBitrate
+        encoderStatus = "Reconfiguring"
         secondsWithoutDrops = 0
-        encoder.configure(fps: preset.fps, bitrate: preset.bitrate, codec: videoCodec)
-        auxEncoder.configure(fps: preset.fps, bitrate: 3_000_000, codec: videoCodec)
+        encoder.configure(fps: preset.fps, bitrate: selectedBitrate, codec: videoCodec)
+        auxEncoder.configure(fps: preset.fps, bitrate: selectedBitrate * 3 / 10, codec: videoCodec)
         server.setFrameRate(preset.fps)
         camera.start(lens: lens, preset: preset, orientation: orientation,
-                     depth: captureMode == .depth, cinematic: captureMode == .cinematic)
+                     depth: captureMode == .depth, cinematic: captureMode == .cinematic,
+                     frontFramingLandscape: frontFramingLandscape)
     }
 
     private func applyAudio() {
@@ -427,10 +593,23 @@ final class StreamEngine: ObservableObject {
 
     private func sendCapabilities() {
         let server = server
-        camera.readDevice { device, lens in
-            if let json = CameraControl.encode(Self.capabilities(of: device, lens: lens)) {
-                server.sendMessage(json)
-            }
+        if !cachedCameraCapabilities.isEmpty {
+            var message = cachedCameraCapabilities
+            message["codec"] = videoCodec.rawValue
+            if let json = CameraControl.encode(message) { server.sendMessage(json) }
+            return
+        }
+
+        // Startup can race the first onConfigured callback. Perform a one-time
+        // fallback query only until the cache is populated.
+        let currentPreset = preset
+        let currentCodec = videoCodec
+        camera.readDevice { [weak self] device, lens in
+            let caps = Self.capabilities(of: device, lens: lens, preset: currentPreset)
+            Task { @MainActor in self?.cachedCameraCapabilities = caps }
+            var message = caps
+            message["codec"] = currentCodec.rawValue
+            if let json = CameraControl.encode(message) { server.sendMessage(json) }
         }
     }
 
@@ -440,6 +619,7 @@ final class StreamEngine: ObservableObject {
         let server = server
         let effects = effects
         let connected = clientName != nil
+        let capabilitySnapshot = cachedCameraCapabilities
         var extras: [String: Any] = [
             "audioEnabled": audioEnabled && !microphoneDenied,
             "microphoneDenied": microphoneDenied,
@@ -453,23 +633,43 @@ final class StreamEngine: ObservableObject {
             "captureMode": captureMode.rawValue,
             "resolution": preset.resolution.rawValue,
             "fps": preset.fps,
+            "captureFPS": captureFPS,
+            "captureDroppedFrames": captureDroppedFrames,
+            "encodedFPS": encodedFPS,
+            "encodeFailures": encodeFailures,
             "codec": videoCodec.rawValue,
             "orientation": orientation.rawValue,
+            "frontFramingLandscape": frontFramingLandscape,
         ]
         if let roundTripMillis { extras["rttMs"] = roundTripMillis }
         extras.merge(Self.dictionary(of: effects.current)) { _, effect in effect }
         camera.readDevice { [weak self] device, lens in
             var state = CameraControl.state(of: device, lens: lens)
-            let ui = CameraUIState(state: state, caps: CameraControl.capabilities(of: device, lens: lens))
-            Task { @MainActor in
-                if self?.cameraState != ui { self?.cameraState = ui }
+            var caps = capabilitySnapshot
+            if caps.isEmpty {
+                caps = Self.capabilities(of: device, lens: lens,
+                                         preset: StreamPreset(resolution: .fullHD, fps: 30))
+                Task { @MainActor in self?.cachedCameraCapabilities = caps }
             }
-            guard connected else { return }
-            state.merge(extras) { _, extra in extra }
-            state["effectsMs"] = effects.current.isActive ? effects.lastProcessingMillis : 0
-            state["visionMs"] = effects.current.isActive ? effects.lastVisionMillis : 0
-            if let json = CameraControl.encode(state) {
-                server.sendMessage(json)
+            self?.camera.readCinematicAperture { aperture, apertureMin, apertureMax, cinematicEnabled in
+                state["simulatedAperture"] = aperture
+                state["cinematicActive"] = cinematicEnabled
+                state.merge(extras) { _, extra in extra }
+                if cinematicEnabled {
+                    caps["minSimulatedAperture"] = apertureMin
+                    caps["maxSimulatedAperture"] = apertureMax
+                }
+                let ui = CameraUIState(state: state, caps: caps)
+                Task { @MainActor in
+                    if self?.cameraState != ui { self?.cameraState = ui }
+                }
+                guard connected else { return }
+                state.merge(extras) { _, extra in extra }
+                state["effectsMs"] = effects.current.isActive ? effects.lastProcessingMillis : 0
+                state["visionMs"] = effects.current.isActive ? effects.lastVisionMillis : 0
+                if let json = CameraControl.encode(state) {
+                    server.sendMessage(json)
+                }
             }
         }
     }
@@ -487,18 +687,21 @@ final class StreamEngine: ObservableObject {
 
     /// Back off fast when the link drops frames, recover slowly when it keeps up.
     private func adaptBitrate(droppedFrames: Int) {
-        let floor = preset.bitrate * 3 / 10
+        let maximum = preset.bitrate(for: videoCodec)
+        let floor = maximum * 3 / 10
         if droppedFrames > 0 {
             secondsWithoutDrops = 0
             let lowered = max(floor, targetBitrate * 3 / 4)
             guard lowered != targetBitrate else { return }
             targetBitrate = lowered
+            encoderBitrate = lowered
             encoder.setBitrate(lowered)
-        } else if targetBitrate < preset.bitrate {
+        } else if targetBitrate < maximum {
             secondsWithoutDrops += 1
             guard secondsWithoutDrops >= 3 else { return }
             secondsWithoutDrops = 0
-            targetBitrate = min(preset.bitrate, targetBitrate * 11 / 10)
+            targetBitrate = min(maximum, targetBitrate * 11 / 10)
+            encoderBitrate = targetBitrate
             encoder.setBitrate(targetBitrate)
         }
     }

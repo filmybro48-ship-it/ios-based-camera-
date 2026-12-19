@@ -22,7 +22,8 @@ struct HostStatus {
     std::wstring route; // "USB" or "Wi-Fi 192.168.1.5"
     bool usb = false;
     int width = 0, height = 0;
-    double fps = 0, megabits = 0;
+    double fps = 0, decodeFPS = 0, megabits = 0;
+    int renderDrops = 0;
     bool cameraInstalled = false, cameraInUse = false;
     std::wstring error;
 };
@@ -70,7 +71,7 @@ public:
     void SetLookSink(LookSink sink);
 
 private:
-    enum class Group { Lens, Exposure, Bias, WhiteBalance, Focus, Zoom, Torch, Effects, Audio, Stream, Prompter, Screen, Count };
+    enum class Group { Lens, Framing, Exposure, Bias, WhiteBalance, Focus, Zoom, Torch, Effects, Audio, Stream, Prompter, Screen, Count };
     enum class ThemeMode { Auto, Light, Dark };
     using Rect = D2D1_RECT_F;
     using Color = D2D1_COLOR_F;
@@ -248,6 +249,9 @@ private:
     double keySensitivity_ = 0.5, keySoftness_ = 0.4, keySpill_ = 0.7;
     std::string depthSensor_; // "lidar", "truedepth" or empty
     bool depthActive_ = false;
+    bool frontFramingAvailable_ = false, frontFramingLandscape_ = false;
+    double captureFPS_ = 0, encodedFPS_ = 0;
+    int captureDroppedFrames_ = 0, encodeFailures_ = 0;
     bool framing_ = false, mirror_ = false;
     std::string filter_ = "none";
     double effectsMillis_ = 0, visionMillis_ = 0;
