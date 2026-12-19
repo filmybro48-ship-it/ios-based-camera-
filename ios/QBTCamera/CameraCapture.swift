@@ -209,7 +209,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// Apply the Center Stage front sensor's native aspect-ratio crop without rotating the phone.
     func setFrontFraming(landscape: Bool, completion: ((Bool) -> Void)? = nil) {
         sessionQueue.async { [self] in
-            guard session.isRunning, #available(iOS 26.0, *), lens == .front,
+            guard session.isRunning, !cinematicActive, #available(iOS 26.0, *), lens == .front,
                   let device = input?.device,
                   device.position == .front,
                   device.deviceType == .builtInUltraWideCamera,
@@ -226,7 +226,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// waiting for that callback before startRunning can leave the camera/UI stuck.
     private func applyInitialFrontFraming(lens: CameraLens) {
         if !session.isRunning { session.startRunning() }
-        guard #available(iOS 26.0, *), lens == .front,
+        guard !cinematicActive, #available(iOS 26.0, *), lens == .front,
               let device = input?.device,
               device.deviceType == .builtInUltraWideCamera,
               supportsDynamicFrontFraming(device.activeFormat) else {
@@ -350,15 +350,12 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         } else {
             wasCinematic = false
         }
-        if session.isRunning && (cinematic || wasCinematic) { session.stopRunning() }
 
-        // Depth and Cinematic are different capture graphs. Keep each selected
-        // device paired with a format discovered from that same device.
-        if !cinematic, depth, let depthDevice = lens.depthDevice,
-           depthDevice.formats.contains(where: { Self.matches($0, preset, depth: true) }) {
-            try configure(lens: lens, device: depthDevice, preset: preset, depth: true, cinematic: false)
-            return
-        }
+        // Resolve and validate the destination graph before stopping the working
+        // session. An unsupported resolution/FPS must not strand the camera stopped.
+        let selectedDevice: AVCaptureDevice
+        let selectedDepth: Bool
+        let selectedCinematicFormat: AVCaptureDevice.Format?
 
         if cinematic {
             guard #available(iOS 26.0, *) else {
@@ -370,13 +367,33 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                     "no device has an exact \(preset.resolution.title) Cinematic format at \(min(preset.fps, CameraLens.cinematicMaximumFPS)) fps (discovered: \(devices.isEmpty ? "none" : devices))"
                 )
             }
-            try configure(lens: lens, device: selection.device, preset: preset, depth: false,
-                          cinematic: true, cinematicFormat: selection.format)
-            return
+            selectedDevice = selection.device
+            selectedDepth = false
+            selectedCinematicFormat = selection.format
+        } else if depth, let depthDevice = lens.depthDevice,
+                  depthDevice.formats.contains(where: { Self.matches($0, preset, depth: true) }) {
+            selectedDevice = depthDevice
+            selectedDepth = true
+            selectedCinematicFormat = nil
+        } else {
+            guard let device = lens.device else { throw CaptureError.cameraUnavailable }
+            let hasDynamicFrontFormat = lens == .front
+                && CameraLens.frontFramingFormat(on: device, preset: preset) != nil
+            let hasRegularFormat = device.formats.contains { Self.matches($0, preset, depth: false) }
+            guard hasDynamicFrontFormat || hasRegularFormat else {
+                throw CaptureError.formatUnavailable
+            }
+            selectedDevice = device
+            selectedDepth = false
+            selectedCinematicFormat = nil
         }
 
-        guard let device = lens.device else { throw CaptureError.cameraUnavailable }
-        try configure(lens: lens, device: device, preset: preset, depth: false, cinematic: false)
+        if session.isRunning && (cinematic || wasCinematic) {
+            session.stopRunning()
+        }
+
+        try configure(lens: lens, device: selectedDevice, preset: preset, depth: selectedDepth,
+                      cinematic: cinematic, cinematicFormat: selectedCinematicFormat)
     }
 
     private func configure(lens: CameraLens, device: AVCaptureDevice, preset: StreamPreset, depth: Bool,
@@ -505,23 +522,15 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     private func applyFormat(_ preset: StreamPreset, to device: AVCaptureDevice, depth: Bool, cinematic: Bool,
                              cinematicFormat: AVCaptureDevice.Format? = nil) throws {
-        let dynamicFront: Bool
-        if #available(iOS 26.0, *) {
-            dynamicFront = !cinematic && !depth && lens == .front && device.position == .front
-                && device.deviceType == .builtInUltraWideCamera
-                && device.formats.contains { candidate in
-                    guard #available(iOS 26.0, *) else { return false }
-                    let dimensions = CMVideoFormatDescriptionGetDimensions(candidate.formatDescription)
-                    let ratios = candidate.supportedDynamicAspectRatios
-                    return dimensions.width == dimensions.height
-                        && ratios.contains(.ratio9x16) && ratios.contains(.ratio16x9)
-                        && candidate.videoSupportedFrameRateRanges.contains {
-                            $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
-                        }
-                }
+        // Use dynamic framing only when this exact Standard preset has a suitable
+        // Center Stage NV12 format. Never infer support from some unrelated format.
+        let dynamicFrontFormat: AVCaptureDevice.Format?
+        if #available(iOS 26.0, *), !cinematic, !depth, lens == .front {
+            dynamicFrontFormat = CameraLens.frontFramingFormat(on: device, preset: preset)
         } else {
-            dynamicFront = false
+            dynamicFrontFormat = nil
         }
+        let dynamicFront = dynamicFrontFormat != nil
 
         let candidates: [AVCaptureDevice.Format]
         if cinematic {
@@ -541,17 +550,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 throw CaptureError.cinematicUnavailable("selected camera format does not support the requested Cinematic size and frame rate")
             }
             candidates = [cinematicFormat]
-        } else if dynamicFront {
-            candidates = device.formats.filter { candidate in
-                guard #available(iOS 26.0, *) else { return false }
-                let dimensions = CMVideoFormatDescriptionGetDimensions(candidate.formatDescription)
-                let ratios = candidate.supportedDynamicAspectRatios
-                return dimensions.width == dimensions.height
-                    && ratios.contains(.ratio9x16) && ratios.contains(.ratio16x9)
-                    && candidate.videoSupportedFrameRateRanges.contains {
-                        $0.minFrameRate <= Double(preset.fps) && Double(preset.fps) <= $0.maxFrameRate
-                    }
-            }
+        } else if let dynamicFrontFormat {
+            candidates = [dynamicFrontFormat]
         } else {
             candidates = device.formats.filter { Self.matches($0, preset, depth: depth) }
         }
@@ -674,8 +674,9 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         // Native front dynamic framing already sets the buffer orientation. A 90-degree
         // connection rotation would undo the Center Stage portrait/landscape crop.
         let effectiveAngle: CGFloat
-        if #available(iOS 26.0, *), lens == .front, orientation == .auto,
+        if #available(iOS 26.0, *), !cinematicActive, lens == .front, orientation == .auto,
            let device = input?.device,
+           device.deviceType == .builtInUltraWideCamera,
            device.activeFormat.supportedDynamicAspectRatios.contains(.ratio9x16),
            device.activeFormat.supportedDynamicAspectRatios.contains(.ratio16x9) {
             effectiveAngle = 0
