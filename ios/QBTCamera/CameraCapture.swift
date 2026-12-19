@@ -765,7 +765,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         metricAVFoundationDrops = 0
         metricHandoffDrops = 0
         metricWindowStart = now
-        print("QBT Capture metrics: output=\\(String(format: "%.1f", measuredFPS)) fps, AVFoundation drops=\\(avfDrops), app handoff drops=\\(handoffDrops)")
+        print("QBT Capture metrics: output=\(measuredFPS) fps, AVFoundation drops=\(avfDrops), app handoff drops=\(handoffDrops)")
         onCaptureMetrics?(measuredFPS, dropped)
     }
 }
