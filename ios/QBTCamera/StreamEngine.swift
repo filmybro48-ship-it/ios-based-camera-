@@ -40,6 +40,13 @@ final class StreamEngine: ObservableObject {
             applyCameraSettings()
         }
     }
+    @Published var cinematicEnabled: Bool {
+        didSet {
+            guard cinematicEnabled != oldValue else { return }
+            defaults.set(cinematicEnabled, forKey: Keys.cinematic)
+            applyCameraSettings()
+        }
+    }
     @Published var orientation: VideoOrientation {
         didSet {
             defaults.set(orientation.rawValue, forKey: Keys.orientation)
@@ -84,6 +91,7 @@ final class StreamEngine: ObservableObject {
         static let resolution = "resolution"
         static let fps = "fps"
         static let orientation = "orientation"
+        static let cinematic = "cinematicEnabled"
         static let effects = "effects"
         static let audio = "audio"
         static let prompterText = "prompterText"
@@ -131,6 +139,7 @@ final class StreamEngine: ObservableObject {
             resolution: defaults.string(forKey: Keys.resolution).flatMap(StreamResolution.init(rawValue:)) ?? .fullHD,
             fps: StreamPreset.frameRates.contains(savedFPS) ? savedFPS : 30)
         orientation = defaults.string(forKey: Keys.orientation).flatMap(VideoOrientation.init(rawValue:)) ?? .auto
+        cinematicEnabled = defaults.bool(forKey: Keys.cinematic)
         audioEnabled = defaults.object(forKey: Keys.audio) as? Bool ?? true
         prompterText = defaults.string(forKey: Keys.prompterText)
             ?? "Hi! This is the QBT Camera teleprompter. The text scrolls right next to the lens — read it while looking straight into the camera. Tap the pencil to edit it."
@@ -369,7 +378,7 @@ final class StreamEngine: ObservableObject {
         encoder.configure(fps: preset.fps, bitrate: preset.bitrate)
         auxEncoder.configure(fps: preset.fps, bitrate: 3_000_000)
         server.setFrameRate(preset.fps)
-        camera.start(lens: lens, preset: preset, orientation: orientation, depth: effectSettings.wantsDepth)
+        camera.start(lens: lens, preset: preset, orientation: orientation, depth: effectSettings.wantsDepth && !cinematicEnabled, cinematic: cinematicEnabled)
     }
 
     private func applyAudio() {
@@ -417,6 +426,7 @@ final class StreamEngine: ObservableObject {
             "blackout": blackout,
             "paused": paused,
             "depthActive": effects.hasDepth,
+            "cinematicActive": cinematicEnabled,
             "resolution": preset.resolution.rawValue,
             "fps": preset.fps,
             "orientation": orientation.rawValue,
