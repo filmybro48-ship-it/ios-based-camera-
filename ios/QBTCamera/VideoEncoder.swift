@@ -23,6 +23,8 @@ final class VideoEncoder {
     private var metricsStart = ProcessInfo.processInfo.systemUptime
     private var metricsFrames = 0
     private var metricsFailures = 0
+    private var metricsInFlight = 0
+    private let maximumInFlightFrames = 3
     private var session: VTCompressionSession?
     private var size = (width: Int32(0), height: Int32(0))
     private var fps = 30
@@ -105,6 +107,15 @@ final class VideoEncoder {
         }
         if let retired { VTCompressionSessionInvalidate(retired) } // outside the lock: may wait for frames in flight
         guard let session else { return }
+        let reserved = metricsLock.withLock { () -> Bool in
+            guard metricsInFlight < maximumInFlightFrames else {
+                metricsFailures += 1
+                return false
+            }
+            metricsInFlight += 1
+            return true
+        }
+        guard reserved else { return }
         if let newBitrate {
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: newBitrate as CFNumber)
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits,
@@ -115,12 +126,19 @@ final class VideoEncoder {
         let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixelBuffer, presentationTimeStamp: pts,
                                                      duration: .invalid, frameProperties: properties,
                                                      infoFlagsOut: nil) { [weak self] status, _, sampleBuffer in
-            guard status == noErr, let sampleBuffer, let self else { return }
+            guard let self else { return }
+            self.metricsLock.withLock { self.metricsInFlight = max(0, self.metricsInFlight - 1) }
+            guard status == noErr, let sampleBuffer else {
+                self.recordEncodeFailure()
+                return
+            }
             self.deliver(sampleBuffer, codec: frameCodec, generation: frameGeneration)
         }
         if status == kVTInvalidSessionErr { // happens after the app returns from background
+            metricsLock.withLock { metricsInFlight = max(0, metricsInFlight - 1) }
             if let retired = lock.withLock({ takeSession() }) { VTCompressionSessionInvalidate(retired) }
         } else if status != noErr {
+            metricsLock.withLock { metricsInFlight = max(0, metricsInFlight - 1) }
             recordEncodeFailure()
         }
     }
