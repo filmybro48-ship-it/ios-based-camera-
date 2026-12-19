@@ -96,6 +96,15 @@ enum CameraControl {
     static func capabilities(of device: AVCaptureDevice, lens: CameraLens, preset: StreamPreset) -> [String: Any] {
         let format = device.activeFormat
         let hevcAvailable = supportsHardwareHEVCEncoding()
+        let apertureMin: Double
+        let apertureMax: Double
+        if #available(iOS 26.0, *) {
+            apertureMin = finite(format.minSimulatedAperture)
+            apertureMax = finite(format.maxSimulatedAperture)
+        } else {
+            apertureMin = 2
+            apertureMax = 16
+        }
         let frontFramingAvailable: Bool
         if #available(iOS 26.0, *), lens == .front,
            let centerStage = AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .front) {
@@ -131,8 +140,8 @@ enum CameraControl {
             "codecs": hevcAvailable ? "h264,hevc" : "h264",
             "fps": preset.fps,
             "frontFramingAvailable": frontFramingAvailable,
-            "minSimulatedAperture": #available(iOS 26.0, *) ? finite(format.minSimulatedAperture) : 2,
-            "maxSimulatedAperture": #available(iOS 26.0, *) ? finite(format.maxSimulatedAperture) : 16,
+            "minSimulatedAperture": apertureMin,
+            "maxSimulatedAperture": apertureMax,
             "depthAvailable": lens.depthDevice != nil,
             "cinematicAvailable": cinematicSupported(by: lens.cinematicDevice, preset: preset),
             "captureModes": captureModes(for: lens, preset: preset).joined(separator: ","),
