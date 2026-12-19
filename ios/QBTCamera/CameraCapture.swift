@@ -587,7 +587,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
         let (targetWidth, targetHeight) = preset.dimensions
         let ordered: [AVCaptureDevice.Format]
-        if dynamicFront {
+        if prefersDynamicFront {
             ordered = candidates.sorted {
                 let a = CMVideoFormatDescriptionGetDimensions($0.formatDescription).width
                 let b = CMVideoFormatDescriptionGetDimensions($1.formatDescription).width
