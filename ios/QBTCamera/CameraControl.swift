@@ -86,7 +86,26 @@ enum CameraControl {
             "minZoom": finite(device.minAvailableVideoZoomFactor),
             "maxZoom": finite(maxZoom(of: device)),
             "torch": device.hasTorch,
+            "hevc": true,
+            "codecs": "h264,hevc",
+            "depthAvailable": lens.depthDevice != nil,
+            "cinematicAvailable": cinematicSupported(by: device),
+            "captureModes": captureModes(for: device, lens: lens).joined(separator: ","),
         ]
+    }
+
+    private static func captureModes(for device: AVCaptureDevice, lens: CameraLens) -> [String] {
+        var modes = ["standard"]
+        if lens.depthDevice != nil { modes.append("depth") }
+        if cinematicSupported(by: device) { modes.append("cinematic") }
+        return modes
+    }
+
+    private static func cinematicSupported(by device: AVCaptureDevice) -> Bool {
+        if #available(iOS 26.0, *) {
+            return device.formats.contains { $0.isCinematicVideoCaptureSupported }
+        }
+        return false
     }
 
     static func state(of device: AVCaptureDevice, lens: CameraLens) -> [String: Any] {

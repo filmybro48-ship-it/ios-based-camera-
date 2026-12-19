@@ -253,6 +253,8 @@ private:
     double effectsMillis_ = 0, visionMillis_ = 0;
     bool microphoneAvailable_ = false, microphoneOn_ = false, microphoneDenied_ = false;
     std::string resolution_, orientation_;
+    std::string captureMode_ = "depth", codec_ = "h264";
+    bool depthAvailable_ = false, cinematicAvailable_ = false, hevcAvailable_ = false;
     int fps_ = 0;
     bool blackout_ = false, prompterVisible_ = false, prompterPlaying_ = true;
     double prompterSpeed_ = 0.25; // 1…5 mapped to 0…1

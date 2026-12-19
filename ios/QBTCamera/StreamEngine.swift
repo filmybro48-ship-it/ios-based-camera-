@@ -40,11 +40,13 @@ final class StreamEngine: ObservableObject {
             applyCameraSettings()
         }
     }
-    @Published var cinematicEnabled: Bool {
+    /// The iPhone owns capture mode selection. Depth and Cinematic are mutually exclusive in AVFoundation.
+    @Published var captureMode: CaptureMode {
         didSet {
-            guard cinematicEnabled != oldValue else { return }
-            defaults.set(cinematicEnabled, forKey: Keys.cinematic)
+            guard captureMode != oldValue else { return }
+            defaults.set(captureMode.rawValue, forKey: Keys.captureMode)
             applyCameraSettings()
+            refreshState()
         }
     }
     @Published var videoCodec: VideoCodec {
@@ -100,7 +102,8 @@ final class StreamEngine: ObservableObject {
         static let fps = "fps"
         static let orientation = "orientation"
         static let codec = "videoCodec"
-        static let cinematic = "cinematicEnabled"
+        static let cinematic = "cinematicEnabled" // legacy preference key
+        static let captureMode = "captureMode"
         static let effects = "effects"
         static let audio = "audio"
         static let prompterText = "prompterText"
@@ -149,7 +152,8 @@ final class StreamEngine: ObservableObject {
             fps: StreamPreset.frameRates.contains(savedFPS) ? savedFPS : 30)
         orientation = defaults.string(forKey: Keys.orientation).flatMap(VideoOrientation.init(rawValue:)) ?? .auto
         videoCodec = defaults.string(forKey: Keys.codec).flatMap(VideoCodec.init(rawValue:)) ?? .h264
-        cinematicEnabled = defaults.bool(forKey: Keys.cinematic)
+        let savedCaptureMode = defaults.string(forKey: Keys.captureMode).flatMap(CaptureMode.init(rawValue:))
+        captureMode = savedCaptureMode ?? (defaults.bool(forKey: Keys.cinematic) ? .cinematic : .depth)
         audioEnabled = defaults.object(forKey: Keys.audio) as? Bool ?? true
         prompterText = defaults.string(forKey: Keys.prompterText)
             ?? "Hi! This is the QBT Camera teleprompter. The text scrolls right next to the lens — read it while looking straight into the camera. Tap the pencil to edit it."
@@ -345,6 +349,14 @@ final class StreamEngine: ObservableObject {
             }
         case "orientation":
             if let value = (command["value"] as? String).flatMap(VideoOrientation.init(rawValue:)) { orientation = value }
+        case "captureMode":
+            if let value = (command["value"] as? String).flatMap(CaptureMode.init(rawValue:)) {
+                captureMode = value
+            }
+        case "codec":
+            if let value = (command["value"] as? String).flatMap(VideoCodec.init(rawValue:)) {
+                videoCodec = value
+            }
         case "preset":
             var updated = preset
             if let resolution = (command["resolution"] as? String).flatMap(StreamResolution.init(rawValue:)) {
@@ -388,7 +400,8 @@ final class StreamEngine: ObservableObject {
         encoder.configure(fps: preset.fps, bitrate: preset.bitrate, codec: videoCodec)
         auxEncoder.configure(fps: preset.fps, bitrate: 3_000_000, codec: videoCodec)
         server.setFrameRate(preset.fps)
-        camera.start(lens: lens, preset: preset, orientation: orientation, depth: !cinematicEnabled, cinematic: cinematicEnabled)
+        camera.start(lens: lens, preset: preset, orientation: orientation,
+                     depth: captureMode == .depth, cinematic: captureMode == .cinematic)
     }
 
     private func applyAudio() {
@@ -436,7 +449,8 @@ final class StreamEngine: ObservableObject {
             "blackout": blackout,
             "paused": paused,
             "depthActive": effects.hasDepth,
-            "cinematicActive": cinematicEnabled,
+            "cinematicActive": captureMode == .cinematic,
+            "captureMode": captureMode.rawValue,
             "resolution": preset.resolution.rawValue,
             "fps": preset.fps,
             "codec": videoCodec.rawValue,

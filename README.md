@@ -110,6 +110,16 @@ Windows app — Zoom, Microsoft Teams, Google Meet, Discord, OBS, browsers — a
 - **Windows:** Windows 10 or 11 (64‑bit) with a DirectX 11 GPU.
 - **Connection:** the same Wi‑Fi network, or a USB cable with **Apple Devices** (Microsoft Store) installed.
 
+## Remote camera control
+
+The iPhone app is authoritative for camera capabilities and applies capture changes through
+AVFoundation. The Windows studio sends typed commands and follows the phone's confirmed state.
+The Stream tab exposes Standard / Depth / Cinematic capture modes and H.264 / HEVC codec selection;
+unsupported modes are disabled based on the connected iPhone's capability report. Depth capture and
+Cinematic capture are mutually exclusive AVFoundation configurations. USB uses the existing
+Apple-device/usbmux path; Wi-Fi uses the local TCP service. This controls QBT Camera's capture
+session, not arbitrary iOS system settings.
+
 ## How it works
 
 ```

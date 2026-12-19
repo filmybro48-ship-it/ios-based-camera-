@@ -152,12 +152,13 @@ struct ContentView: View {
             .buttonStyle(PressableStyle())
 
             Spacer(minLength: 0)
-            Picker("Capture mode", selection: $engine.cinematicEnabled) {
-                Text("Depth").tag(false)
-                Text("Cinematic").tag(true)
+            Picker("Capture mode", selection: $engine.captureMode) {
+                ForEach(CaptureMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
             }
             .pickerStyle(.segmented)
-            .frame(width: 142)
+            .frame(width: 190)
             .labelsHidden()
             Picker("Video codec", selection: $engine.videoCodec) {
                 ForEach(VideoCodec.allCases, id: \.self) { codec in Text(codec.title).tag(codec) }

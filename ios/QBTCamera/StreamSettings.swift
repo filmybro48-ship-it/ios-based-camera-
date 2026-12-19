@@ -46,6 +46,22 @@ struct StreamPreset: Equatable {
     }
 }
 
+enum CaptureMode: String, CaseIterable, Identifiable {
+    case standard
+    case depth
+    case cinematic
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .standard: "Standard"
+        case .depth: "Depth"
+        case .cinematic: "Cinematic"
+        }
+    }
+}
+
 enum VideoOrientation: String, CaseIterable, Identifiable {
     case auto
     case landscape

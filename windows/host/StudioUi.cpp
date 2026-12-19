@@ -71,6 +71,7 @@ enum : int {
     kKeySensitivity = 180, kKeySoftness, kKeySpill, kKeyResample,
     kProcessingBase = 190,
     kBackdropImage = 200, kLutLoad, kLutStrength, kLutRemove, kPrompterEdit,
+    kCaptureModeBase = 220, kCodecBase = 230,
     // Animation slots that aren't widgets.
     kTabIndicatorX = 5000, kLensIndicatorX, kLensIndicatorWidth, kScroll, kThemeBlend,
 };
@@ -1181,6 +1182,35 @@ float StudioUi::StreamTab(float x, float y, float width) {
         y = group.bottom + kGroupGap;
     }
     {
+        const Rect group = Platter(x, y, width, 14 + kChipHeight * 2 + 8 + 14, L"iPhone capture");
+        float row = group.top + 14;
+        const float third = (iw - 16) / 3;
+        const char* const modes[] = {"standard", "depth", "cinematic"};
+        const wchar_t* const modeTitles[] = {L"Standard", L"Depth", L"Cinematic"};
+        for (int i = 0; i < 3; ++i) {
+            const float cx = ix + i * (third + 8);
+            const bool available = i == 0 || (i == 1 && depthAvailable_) || (i == 2 && cinematicAvailable_);
+            if (Chip(kCaptureModeBase + i, {cx, row, cx + third, row + kChipHeight}, modeTitles[i],
+                     captureMode_ == modes[i], connected_ && available)) {
+                captureMode_ = modes[i];
+                Queue(Group::Stream, Format(R"({"cmd":"captureMode","value":"%s"})", modes[i]));
+            }
+        }
+        row += kChipHeight + 8;
+        const float half = (iw - 8) / 2;
+        const char* const codecs[] = {"h264", "hevc"};
+        const wchar_t* const codecTitles[] = {L"H.264", L"HEVC"};
+        for (int i = 0; i < 2; ++i) {
+            const float cx = ix + i * (half + 8);
+            if (Chip(kCodecBase + i, {cx, row, cx + half, row + kChipHeight}, codecTitles[i],
+                     codec_ == codecs[i], connected_ && (i == 0 || hevcAvailable_))) {
+                codec_ = codecs[i];
+                Queue(Group::Stream, Format(R"({"cmd":"codec","value":"%s"})", codecs[i]));
+            }
+        }
+        y = group.bottom + kGroupGap;
+    }
+    {
         const Rect group = Platter(x, y, width, 14 + kChipHeight * 2 + 8 + 14, L"Orientation");
         const float row = group.top + 14;
         const float half = (iw - 8) / 2;
@@ -1573,6 +1603,9 @@ void StudioUi::OnCapabilities(const JsonObject& caps) {
     hasTorch_ = caps.Bool("torch");
     microphoneAvailable_ = caps.Bool("microphone");
     depthSensor_ = caps.String("depth");
+    depthAvailable_ = caps.Bool("depthAvailable");
+    cinematicAvailable_ = caps.Bool("cinematicAvailable");
+    hevcAvailable_ = caps.Bool("hevc");
     // Background effects run on the iPhone by default: tell it once when it connects,
     // without marking Group::Effects as touched so OnState still adopts the phone's active effects.
     if (firstCaps && sink_) sink_(Format(R"({"cmd":"effects","processing":"%s"})", processing_.c_str()));
@@ -1641,6 +1674,8 @@ void StudioUi::OnState(const JsonObject& state) {
         if (state.Has("resolution")) resolution_ = state.String("resolution");
         if (state.Has("fps")) fps_ = static_cast<int>(state.Number("fps"));
         if (state.Has("orientation")) orientation_ = state.String("orientation");
+        if (state.Has("captureMode")) captureMode_ = state.String("captureMode");
+        if (state.Has("codec")) codec_ = state.String("codec");
     }
     if (!RecentlyTouched(Group::Screen)) blackout_ = state.Bool("blackout");
     if (!RecentlyTouched(Group::Prompter)) {
