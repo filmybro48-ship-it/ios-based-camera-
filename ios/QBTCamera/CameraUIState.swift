@@ -14,6 +14,10 @@ struct CameraUIState: Equatable {
     var zoom = 1.0
     var torch = 0.0
     var torchAvailable = true
+    var cinematicActive = false
+    var simulatedAperture = 2.0
+    var minSimulatedAperture = 2.0
+    var maxSimulatedAperture = 16.0
 
     var minISO = 50.0
     var maxISO = 3200.0
@@ -51,6 +55,10 @@ struct CameraUIState: Equatable {
         zoom = (number(state, "zoom", 1) * 100).rounded() / 100
         torch = (number(state, "torch", 0) * 100).rounded() / 100
         torchAvailable = flag(state, "torchAvailable", true)
+        cinematicActive = flag(state, "cinematicActive", false)
+        simulatedAperture = number(state, "simulatedAperture", simulatedAperture)
+        minSimulatedAperture = number(caps, "minSimulatedAperture", minSimulatedAperture)
+        maxSimulatedAperture = number(caps, "maxSimulatedAperture", maxSimulatedAperture)
 
         minISO = max(1, number(caps, "minISO", minISO))
         maxISO = max(minISO + 1, number(caps, "maxISO", maxISO))
