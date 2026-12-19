@@ -36,11 +36,10 @@ enum CameraLens: String, CaseIterable, Identifiable {
         case .telephoto:
             return AVCaptureDevice.default(.builtInTelephotoCamera, for: .video, position: .back)
         case .front:
-            // Prefer iPhone 17's Center Stage front sensor; fall back on older phones.
-            let discovery = AVCaptureDevice.DiscoverySession(
-                deviceTypes: [.builtInUltraWideCamera, .builtInWideAngleCamera],
-                mediaType: .video, position: .front)
-            return discovery.devices.first
+            // Apple documents the iPhone 17 Center Stage selfie camera as the
+            // front-facing builtInUltraWideCamera. Prefer it explicitly so its
+            // native dynamic 9:16 / 16:9 framing formats are actually selected.
+            return AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .front)
                 ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
         }
     }
