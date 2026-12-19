@@ -11,6 +11,8 @@ enum VideoCodec: String, CaseIterable {
 final class VideoEncoder {
     /// Annex B access unit, keyframe flag, capture time in microseconds. Called on a VideoToolbox thread.
     var onEncodedFrame: ((Data, Bool, UInt64) -> Void)?
+    /// Reports the real VideoToolbox session result after a format/codec change.
+    var onSessionCreated: ((Bool, VideoCodec, Int32, Int32, Int, Int) -> Void)?
 
     private static let startCode: [UInt8] = [0, 0, 0, 1]
 
@@ -70,10 +72,12 @@ final class VideoEncoder {
     func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime) {
         let width = Int32(CVPixelBufferGetWidth(pixelBuffer))
         let height = Int32(CVPixelBufferGetHeight(pixelBuffer))
-        let pending: (VTCompressionSession?, Bool, Int?, VTCompressionSession?, VideoCodec, UInt64)? = lock.withLock {
+        let pending: (VTCompressionSession?, Bool, Int?, VTCompressionSession?, VideoCodec, UInt64,
+                      (Int32, Int32, Int, Int, Bool)?)? = lock.withLock {
             guard !outputSuspended else { return nil }
             // Rotation changes the buffer size: rebuild so the stream carries the new SPS.
             var retired: VTCompressionSession?
+            var created: (Int32, Int32, Int, Int, Bool)?
             if self.session == nil || needsReset || size.width != width || size.height != height {
                 retired = takeSession()
                 needsReset = false
@@ -81,14 +85,18 @@ final class VideoEncoder {
                 self.session = makeSession(width: width, height: height)
                 size = (width, height)
                 keyframeRequested = true
+                created = (width, height, fps, bitrate, self.session != nil)
             }
             let updatedBitrate = bitrateChanged ? bitrate : nil
             bitrateChanged = false
             defer { keyframeRequested = false }
-            return (self.session, keyframeRequested, updatedBitrate, retired, codec, generation)
+            return (self.session, keyframeRequested, updatedBitrate, retired, codec, generation, created)
         }
         guard let pending else { return }
-        let (session, forceKeyframe, newBitrate, retired, frameCodec, frameGeneration) = pending
+        let (session, forceKeyframe, newBitrate, retired, frameCodec, frameGeneration, created) = pending
+        if let created {
+            onSessionCreated?(created.4, frameCodec, created.0, created.1, created.2, created.3)
+        }
         if let retired { VTCompressionSessionInvalidate(retired) } // outside the lock: may wait for frames in flight
         guard let session else { return }
         if let newBitrate {
@@ -138,7 +146,9 @@ final class VideoEncoder {
             VTSessionSetProperty(session, key: key, value: value)
         }
         set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue)
+        set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse) // no B-frames
+        set(kVTCompressionPropertyKey_MaxFrameDelayCount, 0 as CFNumber)
         set(kVTCompressionPropertyKey_ProfileLevel, codec == .h264 ? kVTProfileLevel_H264_ConstrainedHigh_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel)
         set(kVTCompressionPropertyKey_AverageBitRate, bitrate as CFNumber)
         set(kVTCompressionPropertyKey_DataRateLimits, [bitrate * 3 / 2 / 8, 1] as CFArray) // bytes per second cap
