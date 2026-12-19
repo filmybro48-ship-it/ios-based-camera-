@@ -70,7 +70,7 @@ enum CameraLens: String, CaseIterable, Identifiable {
         }
 
         let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: position)
-        let rank = Dictionary(uniqueKeysWithValues: types.enumerated().map { ($1, $0) })
+        let rank = Dictionary(uniqueKeysWithValues: types.enumerated().map { item in (item.element, item.offset) })
         return discovery.devices.sorted {
             (rank[$0.deviceType] ?? Int.max) < (rank[$1.deviceType] ?? Int.max)
         }
