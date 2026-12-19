@@ -380,9 +380,8 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         self.lens = lens
         self.cinematicActive = cinematic
         if cinematic {
-            guard #available(iOS 26.0, *), let cinematicFormat,
-                  device.formats.contains(where: { $0 === cinematicFormat }) else {
-                throw CaptureError.cinematicUnavailable("the selected Cinematic format does not belong to the selected camera")
+            guard #available(iOS 26.0, *), cinematicFormat != nil else {
+                throw CaptureError.cinematicUnavailable("the selected camera has no matching Cinematic format")
             }
         }
         session.beginConfiguration()
