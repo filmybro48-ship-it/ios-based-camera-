@@ -48,22 +48,22 @@ enum CameraLens: String, CaseIterable, Identifiable {
     /// and TrueDepth front camera. Do not silently substitute an unrelated lens.
     var cinematicDevice: AVCaptureDevice? {
         guard #available(iOS 26.0, *) else { return nil }
-        let position: AVCaptureDevice.Position
+        // Resolve front TrueDepth directly. Format support is checked later, after
+        // Center Stage has been disabled and the capture session is reconfigured.
+        // Requiring a Cinematic format during discovery can incorrectly hide the
+        // TrueDepth device while the Center Stage front camera effect is active.
+        if self == .front {
+            return AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front)
+        }
+
         let types: [AVCaptureDevice.DeviceType]
         switch self {
         case .wide:
-            position = .back
             types = [.builtInDualWideCamera, .builtInTripleCamera, .builtInDualCamera, .builtInWideAngleCamera]
-        case .front:
-            position = .front
-            // Apple's WWDC25 Cinematic capture sample specifies TrueDepth for the
-            // front camera. Never fall back to the ordinary wide-angle selfie camera:
-            // that can expose a 2D stream without the Cinematic depth pipeline.
-            types = [.builtInTrueDepthCamera]
         default:
             return nil
         }
-        let devices = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: position).devices
+        let devices = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .back).devices
         for type in types {
             if let device = devices.first(where: { $0.deviceType == type }),
                device.formats.contains(where: { $0.isCinematicVideoCaptureSupported }) {
