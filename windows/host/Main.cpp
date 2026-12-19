@@ -156,6 +156,18 @@ void StreamLoop() {
             if (header.type == qbt::kPacketTypeMessage) {
                 const std::string_view text(reinterpret_cast<const char*>(payload.data()), payload.size());
                 if (text.find("\"evt\":\"state\"") != std::string_view::npos) {
+                    const bool requestedHevc = text.find("\"codec\":\"hevc\"") != std::string_view::npos;
+                    if (requestedHevc != activeHevc) {
+                        const HRESULT videoStatus = decoder.Initialize(app.pipeline.Device(), requestedHevc);
+                        const HRESULT auxStatus = auxDecoder.Initialize(app.pipeline.Device(), requestedHevc);
+                        if (SUCCEEDED(videoStatus) && SUCCEEDED(auxStatus)) {
+                            activeHevc = requestedHevc;
+                            qbt::Log("stream: switched to %s", activeHevc ? "HEVC" : "H.264");
+                        } else {
+                            qbt::Log("stream: %s decoder unavailable (video 0x%08X, aux 0x%08X)",
+                                     requestedHevc ? "HEVC" : "H.264", videoStatus, auxStatus);
+                        }
+                    }
                     const bool paused = text.find("\"paused\":true") != std::string_view::npos;
                     if (paused != phonePaused) {
                         phonePaused = paused;
