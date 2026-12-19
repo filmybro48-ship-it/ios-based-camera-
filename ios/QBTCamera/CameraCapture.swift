@@ -410,7 +410,7 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         try applyFormat(preset, to: device, depth: depth, cinematic: cinematic)
         if #available(iOS 26.0, *), newInput.isLockedVideoFrameDurationSupported {
             let duration = CMTime(value: 1, timescale: CMTimeScale(preset.fps))
-            let minimum = newInput.minSupportedLockedVideoFrameDuration
+            let minimum = device.minSupportedLockedVideoFrameDuration
             if minimum.isValid && CMTimeCompare(duration, minimum) >= 0 {
                 // iOS 26's input-level lock guarantees the cadence delivered by this input.
                 // The device min/max duration remains configured as a compatible fallback.
