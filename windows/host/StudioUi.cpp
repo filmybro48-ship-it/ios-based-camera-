@@ -83,7 +83,6 @@ const char* const kFilterNames[8] = {"none", "warm", "cool", "cinema", "vivid", 
 const wchar_t* const kFilterTitles[8] = {L"None", L"Warm", L"Cool", L"Cinema", L"Vivid", L"Soft", L"Mono", L"Noir"};
 const char* const kResolutionNames[3] = {"hd720", "fullHD", "uhd4K"};
 const wchar_t* const kResolutionTitles[3] = {L"720p", L"1080p", L"4K"};
-constexpr int kFrameRates[2] = {30, 60};
 const char* const kOrientationNames[4] = {"auto", "landscape", "landscapeFlipped", "portrait"};
 const wchar_t* const kOrientationTitles[4] = {L"Auto", L"Landscape", L"Flipped", L"Portrait"};
 // Shutter speeds in microseconds: 1/8000 … 1/15 (1/50 and 1/100 avoid flicker under 50 Hz lights).
@@ -758,10 +757,12 @@ void StudioUi::DrawControlStrip(Rect area) {
     tile(0, kIconTimer, kGreen, L"Latency", roundTripMillis_ >= 0 && live ? WideFormat(L"%.0f ms", roundTripMillis_) : L"—",
          roundTripMillis_ < 80 ? palette_.text : kAmber);
     tile(1, kIconPulse, kCyan, L"Stream", live ? WideFormat(L"%.1f Mbps", status_.megabits) : L"—", palette_.text);
+    const double targetFPS = std::max(1, fps_);
     tile(2, kIconVideo, kBlue, L"Capture / Encode / Decode / PC",
          live ? WideFormat(L"%.0f / %.0f / %.0f / %.0f", captureFPS_, encodedFPS_, status_.decodeFPS, status_.fps) : L"—",
-         live && (captureFPS_ + 2 < 60 || encodedFPS_ + 2 < 60 || status_.decodeFPS + 2 < 60
-                  || status_.fps + 2 < 60 || encodeFailures_ > 0 || status_.renderDrops > 0)
+         live && (captureFPS_ + 2 < targetFPS || encodedFPS_ + 2 < targetFPS
+                  || status_.decodeFPS + 2 < targetFPS || status_.fps + 2 < targetFPS
+                  || encodeFailures_ > 0 || status_.renderDrops > 0)
              ? kAmber : palette_.text);
     std::wstring heat = L"—";
     Color heatColor = palette_.text;
@@ -1198,7 +1199,12 @@ float StudioUi::StreamTab(float x, float y, float width) {
     bool changed = false, toggled = false;
 
     {
-        const Rect group = Platter(x, y, width, 14 + kChipHeight * 2 + 8 + 14, L"Quality");
+        const size_t fpsCount = std::max<size_t>(1, frameRates_.size());
+        const size_t fpsColumns = std::min<size_t>(4, fpsCount);
+        const size_t fpsRows = (fpsCount + fpsColumns - 1) / fpsColumns;
+        const float qualityHeight = 14 + kChipHeight + 8 + static_cast<float>(fpsRows) * kChipHeight
+                                  + static_cast<float>(fpsRows - 1) * 6 + 14;
+        const Rect group = Platter(x, y, width, qualityHeight, L"Quality");
         float row = group.top + 14;
         const float third = (iw - 16) / 3;
         for (int i = 0; i < 3; ++i) {
@@ -1210,12 +1216,18 @@ float StudioUi::StreamTab(float x, float y, float width) {
             }
         }
         row += kChipHeight + 8;
-        const float half = (iw - 8) / 2;
-        for (int i = 0; i < 2; ++i) {
-            const float cx = ix + i * (half + 8);
-            if (Chip(kFpsBase + i, {cx, row, cx + half, row + kChipHeight}, WideFormat(L"%d fps", kFrameRates[i]),
-                     fps_ == kFrameRates[i], connected_)) {
-                fps_ = kFrameRates[i];
+        const float fpsGap = 8;
+        const float fpsWidth = (iw - static_cast<float>(fpsColumns - 1) * fpsGap) / static_cast<float>(fpsColumns);
+        for (size_t i = 0; i < frameRates_.size(); ++i) {
+            const size_t column = i % fpsColumns;
+            const size_t line = i / fpsColumns;
+            const float left = ix + static_cast<float>(column) * (fpsWidth + fpsGap);
+            const float top = row + static_cast<float>(line) * (kChipHeight + 6);
+            const int fpsValue = frameRates_[i];
+            if (Chip(kFpsBase + static_cast<int>(i),
+                     {left, top, left + fpsWidth, top + kChipHeight},
+                     WideFormat(L"%d fps", fpsValue), fps_ == fpsValue, connected_)) {
+                fps_ = fpsValue;
                 SendPreset();
             }
         }
@@ -1647,6 +1659,25 @@ void StudioUi::OnCapabilities(const JsonObject& caps) {
     cinematicAvailable_ = caps.Bool("cinematicAvailable");
     frontFramingAvailable_ = caps.Bool("frontFramingAvailable");
     hevcAvailable_ = caps.Bool("hevc");
+    frameRates_.clear();
+    const std::string advertisedRates = caps.String("frameRates");
+    size_t rateStart = 0;
+    while (rateStart < advertisedRates.size()) {
+        const size_t comma = advertisedRates.find(',', rateStart);
+        const std::string token = advertisedRates.substr(
+            rateStart, comma == std::string::npos ? std::string::npos : comma - rateStart);
+        try {
+            const int rate = std::stoi(token);
+            if (rate > 0 && rate <= 240) frameRates_.push_back(rate);
+        } catch (...) {
+            // Ignore malformed or unsupported entries from older/unrecognized phone builds.
+        }
+        if (comma == std::string::npos) break;
+        rateStart = comma + 1;
+    }
+    if (frameRates_.empty()) frameRates_ = {30, 60};
+    std::sort(frameRates_.begin(), frameRates_.end());
+    frameRates_.erase(std::unique(frameRates_.begin(), frameRates_.end()), frameRates_.end());
     // Background effects run on the iPhone by default: tell it once when it connects,
     // without marking Group::Effects as touched so OnState still adopts the phone's active effects.
     if (firstCaps && sink_) sink_(Format(R"({"cmd":"effects","processing":"%s"})", processing_.c_str()));
