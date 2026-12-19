@@ -218,7 +218,24 @@ final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         if !cinematic, depth, let depthDevice = lens.depthDevice, depthDevice.formats.contains(where: { Self.matches($0, preset, depth: true) }) {
             try configure(lens: lens, device: depthDevice, preset: preset, depth: true, cinematic: false)
         } else {
-            guard let device = lens.device else { throw CaptureError.cameraUnavailable }
+            let selectedDevice: AVCaptureDevice?
+            if cinematic {
+                if #available(iOS 26.0, *) {
+                    switch lens {
+                    case .wide:
+                        selectedDevice = AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back) ?? lens.device
+                    case .front:
+                        selectedDevice = AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) ?? lens.device
+                    default:
+                        selectedDevice = lens.device
+                    }
+                } else {
+                    selectedDevice = lens.device
+                }
+            } else {
+                selectedDevice = lens.device
+            }
+            guard let device = selectedDevice else { throw CaptureError.cameraUnavailable }
             try configure(lens: lens, device: device, preset: preset, depth: false, cinematic: cinematic)
         }
     }
