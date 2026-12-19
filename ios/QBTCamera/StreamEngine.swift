@@ -579,6 +579,7 @@ final class StreamEngine: ObservableObject {
             self?.camera.readCinematicAperture { aperture, apertureMin, apertureMax, cinematicEnabled in
                 state["simulatedAperture"] = aperture
                 state["cinematicActive"] = cinematicEnabled
+                state.merge(extras) { _, extra in extra }
                 if cinematicEnabled {
                     caps["minSimulatedAperture"] = apertureMin
                     caps["maxSimulatedAperture"] = apertureMax
